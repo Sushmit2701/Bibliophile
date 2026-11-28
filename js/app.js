@@ -1472,7 +1472,10 @@ function viewBriefs() {
     <header class="page-head"><h1>Briefs</h1></header>
     <p class="lede muted briefs-lede">Upload a non-fiction book and get a 15-minute summary, chapter-by-chapter cards, the key ideas and its best quotes. Read it, or listen.</p>
     ${briefJobCard()}
-    ${busy || briefJob.stage === 'confirm' ? '' : `
+    ${busy || briefJob.stage === 'confirm' ? '' : withBriefs.length ? `
+    <div class="brief-upload-bar">${hasAI()
+      ? '<label class="btn primary">⇪ Upload a book<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-brief-file hidden></label><span class="muted small">PDF or EPUB without copy protection, read on this device.</span>'
+      : '<a class="btn primary" href="#/settings">Add your Gemini key to make more</a>'}</div>` : `
     <section class="brief-upload">
       <div class="bu-icon" aria-hidden="true">⇪</div>
       <div><h2>Upload a book</h2><p class="muted small">A PDF or EPUB without copy protection (Kindle and Apple Books purchases are protected). It's read on this device.</p></div>
@@ -1480,14 +1483,92 @@ function viewBriefs() {
         ? '<label class="btn primary">Choose a file<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-brief-file hidden></label>'
         : '<a class="btn primary" href="#/settings">Add your free Gemini key first</a><span class="muted small">Briefs are written by Gemini, using your own key (Settings → AI assistant).</span>'}</div>
     </section>`}
-    ${withBriefs.length ? `<div class="brief-list">${withBriefs.map((b) => {
-      const br = b.brief, read = (br.read || []).length;
-      return `<a class="brief-card" href="#/brief/${b.id}">${cover(b, 'md')}
-        <div><h3>${esc(b.title)}</h3><div class="muted small">${esc(b.author)}</div>
-          <div class="brief-meta"><span>${briefMinutes(br)}-min summary</span><span>${plural(br.chapters.length, 'chapter')}</span><span>listen ≈ ${listenMinutes(br)} min</span></div>
-          <div class="progress brief-bar"><span style="width:${(read / br.chapters.length) * 100}%"></span></div>
-          <div class="muted small">${read === br.chapters.length ? 'All chapters read ✓' : `${read} of ${br.chapters.length} chapters read`}${hasSavedCover(b.id) ? '' : ` · <button class="link-btn small" data-action="change-cover" data-id="${b.id}">Choose a cover</button>`}</div></div></a>`;
-    }).join('')}</div>` : briefJob.stage ? '' : '<p class="empty">Your briefs will appear here.</p>'}`;
+    ${withBriefs.length ? briefLibrary(withBriefs) : briefJob.stage ? '' : '<p class="empty">Your briefs will appear here.</p>'}`;
+}
+
+// Where you've got to in a brief: chapters read, as a fraction.
+const briefProgress = (br) => (br.chapters.length ? (br.read || []).length / br.chapters.length : 0);
+// Everything searchable in a brief, as one list of [where, text].
+function briefTexts(b) {
+  const br = b.brief;
+  return [['title', `${b.title} ${b.author}`],
+    ...br.summary.flatMap((x) => [['summary', x.h], ...x.ps.map((t) => ['summary', t])]),
+    ...br.chapters.map((c, i) => [`chapter ${i + 1}`, `${c.title}. ${c.summary} ${c.keep}`]),
+    ...br.ideas.map((x) => ['key idea', `${x.title}. ${x.text} ${x.try}`]),
+    ...br.quotes.map((q) => ['quote', q.text])];
+}
+function briefSnippet(text, q) {
+  const i = text.toLowerCase().indexOf(q);
+  if (i < 0) return '';
+  const a = Math.max(0, text.lastIndexOf(' ', Math.max(0, i - 50))), z = Math.min(text.length, i + q.length + 70);
+  return (a > 0 ? '…' : '') + esc(text.slice(a, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length, z)) + (z < text.length ? '…' : '');
+}
+
+function briefLibrary(all) {
+  const view = ui.briefsView || 'briefs';
+  const q = (ui.briefQ || '').trim().toLowerCase();
+  const counts = { all: all.length, fav: all.filter((b) => b.brief.fav).length, unfinished: all.filter((b) => briefProgress(b.brief) < 1).length, finished: all.filter((b) => briefProgress(b.brief) >= 1).length };
+  const quoteCount = all.reduce((n, b) => n + b.brief.quotes.length, 0);
+  const tabs = `<div class="seg-tabs" role="tablist"><button role="tab" aria-selected="${view === 'briefs'}" data-action="briefs-view" data-value="briefs">Briefs <span class="count">${all.length}</span></button><button role="tab" aria-selected="${view === 'quotes'}" data-action="briefs-view" data-value="quotes">Quotes <span class="count">${quoteCount}</span></button></div>`;
+  const search = `<input type="search" class="grow" id="brief-q" placeholder="${view === 'quotes' ? 'Search quotes…' : 'Search every summary, chapter, idea and quote…'}" value="${esc(ui.briefQ || '')}" data-input="briefQ">`;
+
+  if (view === 'quotes') {
+    const rows = all.flatMap((b) => b.brief.quotes.map((x, i) => ({ b, x, i }))).filter(({ b, x }) => !q || `${x.text} ${b.title} ${b.author}`.toLowerCase().includes(q));
+    const unsaved = rows.filter(({ b, x }) => !db.items.some((it) => it.bookId === b.id && it.text === x.text));
+    return `<section class="brief-lib">
+      ${tabs}
+      <div class="toolbar brief-tools">${search}${unsaved.length ? `<button class="btn" data-action="brief-save-all" data-scope="all">Save all ${unsaved.length} to notebook</button>` : ''}</div>
+      <p class="muted small">Quotes the AI picked from your briefs, each checked word for word against the book. Saved quotes come back in your daily review.</p>
+      ${rows.length ? `<div class="brief-quotes all-quotes">${rows.map(({ b, x, i }) => {
+        const saved = db.items.some((it) => it.bookId === b.id && it.text === x.text);
+        return `<div class="brief-quote"><blockquote>“${q ? briefSnippet(x.text, q).replace(/^…|…$/g, '') || esc(x.text) : esc(x.text)}”</blockquote>
+          <div class="bq-foot"><a class="bq-book" href="#/brief/${b.id}">${cover(b, 'sm')}<span><b>${esc(b.title)}</b><span class="muted small">${x.page ? 'p. ' + x.page : esc(x.chapter || '')}</span></span></a>
+          <span>${saved ? '<span class="muted small">Saved ✓</span>' : `<button class="link-btn small" data-action="brief-save-quote" data-id="${b.id}" data-q="${i}">Save to notebook</button>`}</span></div></div>`;
+      }).join('')}</div>` : '<p class="empty">No quotes match that.</p>'}
+    </section>`;
+  }
+
+  let list = all.filter((b) => {
+    const p = briefProgress(b.brief), f = ui.briefFilter || 'all';
+    return f === 'all' || (f === 'fav' && b.brief.fav) || (f === 'unfinished' && p < 1) || (f === 'finished' && p >= 1);
+  });
+  const hits = {};
+  if (q) list = list.filter((b) => { const hit = briefTexts(b).find(([, t]) => (t || '').toLowerCase().includes(q)); if (hit) hits[b.id] = hit; return !!hit; });
+  const sort = ui.briefSort || 'new';
+  list.sort(sort === 'title' ? (a, b) => a.title.localeCompare(b.title)
+    : sort === 'progress' ? (a, b) => briefProgress(b.brief) - briefProgress(a.brief)
+    : (a, b) => (b.brief.createdAt || '').localeCompare(a.brief.createdAt || ''));
+  const sel = ui.briefSelect;
+  const chip = (k, label) => `<button class="chip ${(ui.briefFilter || 'all') === k ? 'on' : ''}" data-action="briefs-filter" data-value="${k}">${label} <span class="count">${counts[k]}</span></button>`;
+  return `<section class="brief-lib">
+    ${tabs}
+    <div class="toolbar brief-tools">${search}
+      <select data-change="briefSort" aria-label="Sort briefs">${[['new', 'Newest'], ['title', 'Title'], ['progress', 'Most read']].map(([k, v]) => `<option value="${k}" ${sort === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <button class="btn ${sel ? 'primary' : ''}" data-action="briefs-select">${sel ? 'Done' : 'Select'}</button>
+    </div>
+    <div class="chips">${chip('all', 'All')}${chip('fav', '♥ Favourites')}${chip('unfinished', 'Not finished')}${chip('finished', 'Finished')}</div>
+    ${sel ? `<div class="select-bar"><span>${sel.size ? plural(sel.size, 'brief') + ' selected' : 'Tap briefs to select them'}</span>
+      <button class="link-btn small" data-action="briefs-select-all">Select all ${list.length}</button>
+      <button class="btn ghost danger sm" data-action="briefs-delete-selected" ${sel.size ? '' : 'disabled'}>Delete ${sel.size || ''}</button></div>` : ''}
+    ${list.length ? `<div class="brief-shelf">${list.map((b) => {
+      const br = b.brief, read = (br.read || []).length, pct = Math.round(briefProgress(br) * 100);
+      const picked = sel?.has(b.id);
+      const hit = hits[b.id];
+      return `<div class="brief-tile ${picked ? 'picked' : ''} ${sel ? 'selecting' : ''}">
+        <a class="bt-link" href="#/brief/${b.id}" ${sel ? `data-action="briefs-pick" data-id="${b.id}"` : ''}>
+          <div class="bt-cover">${cover(b)}</div>
+          <div class="bt-text">
+            <h3>${esc(b.title)}</h3><div class="muted small">${esc(b.author)}</div>
+            ${hit ? `<p class="bt-hit"><span class="muted">${esc(hit[0])}:</span> ${briefSnippet(hit[1], q)}</p>` : `<div class="brief-meta"><span>${briefMinutes(br)} min</span><span>${plural(br.chapters.length, 'chapter')}</span><span>🎧 ${listenMinutes(br)} min</span></div>`}
+            <div class="progress brief-bar"><span style="width:${pct}%"></span></div>
+            <div class="muted small">${read === br.chapters.length ? 'Finished ✓' : read ? `${read} of ${br.chapters.length} chapters read` : 'Not started'}${getListen(b.id) ? ' · 🎧 paused part-way' : ''}</div>
+            ${!sel && !hasSavedCover(b.id) ? `<button class="link-btn small bt-cover-link" data-action="change-cover" data-id="${b.id}">Choose a cover</button>` : ''}
+          </div>
+        </a>
+        ${sel ? `<span class="bt-check" aria-hidden="true">${picked ? '✓' : ''}</span>` : `<button class="bt-fav ${br.fav ? 'on' : ''}" data-action="brief-fav" data-id="${b.id}" aria-pressed="${!!br.fav}" title="${br.fav ? 'Remove from favourites' : 'Add to favourites'}">${br.fav ? '♥' : '♡'}</button>`}
+      </div>`;
+    }).join('')}</div>` : `<p class="empty">${q ? 'Nothing in your briefs matches that.' : 'No briefs here yet.'}</p>`}
+  </section>`;
 }
 
 function viewBrief(id) {
@@ -1508,7 +1589,8 @@ function viewBrief(id) {
         <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
       </details>`).join('')}</div>`;
   if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x) => `<div class="brief-idea"><h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${esc(x.try)}</div>` : ''}</div>`).join('')}</div>`;
-  if (tab === 'quotes') body = br.quotes.length ? `<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
+  const unsavedQuotes = br.quotes.filter((q) => !db.items.some((it) => it.bookId === b.id && it.text === q.text)).length;
+  if (tab === 'quotes') body = br.quotes.length ? `${unsavedQuotes ? `<div class="row end save-all-row"><button class="btn" data-action="brief-save-all" data-id="${b.id}">Save all ${unsavedQuotes} to notebook</button></div>` : '<p class="muted small save-all-row">All these quotes are in your notebook ✓</p>'}<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
     const saved = db.items.some((it) => it.bookId === b.id && it.text === q.text);
     return `<div class="brief-quote"><blockquote>“${esc(q.text)}”</blockquote>
       <div class="bq-foot"><span class="verified" title="This exact sentence was found in your copy of the book">✓ In the book${q.page ? ` · p. ${q.page}` : q.chapter ? ` · ${esc(q.chapter)}` : ''}</span>
@@ -1519,7 +1601,8 @@ function viewBrief(id) {
     <header class="brief-head"><div class="brief-cover">${cover(b, 'md')}${hasSavedCover(b.id) ? '' : `<button class="link-btn small" data-action="change-cover" data-id="${b.id}">Choose a cover</button>`}</div>
       <div class="grow"><span class="eyebrow">Brief</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}${br.source?.pages ? ` <span class="muted">· ${br.source.pages} pages</span>` : ''}</p>
         <div class="brief-chips"><span>◷ ${briefMinutes(br)}-min read</span><span>${plural(br.chapters.length, 'chapter')}</span><span>🎧 ≈ ${listenMinutes(br)} min</span></div>
-        <div class="row gap wrap brief-start"><button class="btn primary" data-action="brief-listen">▶ Listen to the summary</button>${firstUnread >= 0 ? `<button class="btn" data-action="brief-continue">Continue: chapter ${firstUnread + 1}</button>` : ''}<a class="btn ghost" href="#/book/${b.id}">The book</a></div>
+        <div class="row gap wrap brief-start"><button class="btn primary" data-action="brief-listen">${getListen(b.id)?.tab === 'summary' ? `▶ Resume listening (${getListen(b.id).i + 1} of ${getListen(b.id).total})` : '▶ Listen to the summary'}</button>
+          <button class="btn ${br.fav ? 'fav-on' : ''}" data-action="brief-fav" data-id="${b.id}" aria-pressed="${!!br.fav}">${br.fav ? '♥ Favourite' : '♡ Favourite'}</button>${firstUnread >= 0 ? `<button class="btn" data-action="brief-continue">Continue: chapter ${firstUnread + 1}</button>` : ''}<a class="btn ghost" href="#/book/${b.id}">The book</a></div>
       </div>
     </header>
     <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
@@ -1527,7 +1610,7 @@ function viewBrief(id) {
     <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
     <div class="brief-player" id="brief-player">
       <button class="bp-play" data-action="brief-play" aria-label="${speech.playing ? 'Pause' : 'Listen'}">${speech.playing ? '❚❚' : '▶'}</button>
-      <div class="bp-now"><div class="bp-what">${esc(speech.label || 'Listen to this brief')}</div><div class="bp-sub muted small">${esc(speech.sub || 'Read aloud by your device’s voice · free, works offline')}</div></div>
+      <div class="bp-now"><div class="bp-what">${esc(speech.playing ? speech.label : getListen(b.id) ? 'Carry on where you stopped' : 'Listen to this brief')}</div><div class="bp-sub muted small">${esc(speech.playing ? speech.sub : getListen(b.id) ? `${{ summary: 'Summary', chapters: 'Chapter', ideas: 'Key idea', quotes: 'Quote' }[getListen(b.id).tab]} · ${getListen(b.id).tab === 'chapters' ? getListen(b.id).i + 1 : `part ${getListen(b.id).i + 1} of ${getListen(b.id).total}`}` : 'Read aloud by your device’s voice · free, works offline')}</div></div>
       <button class="bp-speed" data-action="brief-speed" aria-label="Reading speed">${SPEEDS[speech.speed]}×</button>
     </div>`;
 }
@@ -1542,16 +1625,27 @@ function paintPlayer() {
   $('.bp-sub', el).textContent = speech.sub || 'Read aloud by your device’s voice · free, works offline';
   $('.bp-speed', el).textContent = SPEEDS[speech.speed] + '×';
 }
-function speak(items, label) {
+// Where you stopped listening, per brief (kept on this device).
+const LISTEN_KEY = 'bibliophile:listen';
+function getListen(bookId) { try { return (JSON.parse(localStorage.getItem(LISTEN_KEY) || '{}'))[bookId] || null; } catch { return null; } }
+function setListen(bookId, v) {
+  try { const all = JSON.parse(localStorage.getItem(LISTEN_KEY) || '{}'); if (v) all[bookId] = v; else delete all[bookId]; localStorage.setItem(LISTEN_KEY, JSON.stringify(all)); } catch {}
+}
+function speak(items, label, pos = null) {
   stopSpeaking();
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { toast('This browser can’t read aloud. Try Chrome or Safari.'); return; }
-  Object.assign(speech, { queue: items, label, playing: true });
+  const from = pos?.from || 0;
+  Object.assign(speech, { queue: items.slice(from).map((it, k) => ({ ...it, i: from + k })), label, playing: true, pos: pos ? { ...pos, total: items.length } : null });
   speakNext();
 }
 function speakNext() {
   $$('.speaking').forEach((e) => e.classList.remove('speaking'));
   const it = speech.queue.shift();
-  if (!it) { speech.playing = false; speech.sub = 'Finished'; paintPlayer(); return; }
+  if (!it) {
+    if (speech.playing && speech.pos) setListen(speech.pos.book, null); // listened to the end
+    speech.playing = false; speech.sub = 'Finished'; paintPlayer(); return;
+  }
+  if (speech.pos) setListen(speech.pos.book, { tab: speech.pos.tab, i: it.i, total: speech.pos.total });
   const el = it.sel ? $(it.sel) : null;
   if (el) { el.classList.add('speaking'); el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
   const u = new SpeechSynthesisUtterance(it.text);
@@ -1571,12 +1665,17 @@ function stopSpeaking() {
 }
 function listenToBrief(b) {
   const br = b.brief, tab = ui.briefTab || 'summary';
-  if (tab === 'chapters') return listenChapter(b, Math.max(0, br.chapters.findIndex((_, i) => !(br.read || []).includes(i))));
-  if (tab === 'ideas') return speak(br.ideas.map((x, i) => ({ sel: `.brief-idea:nth-child(${i + 1})`, text: `${x.title}. ${x.text} ${x.try ? 'Try this: ' + x.try : ''}` })), `${b.title} · key ideas`);
-  if (tab === 'quotes') return speak(br.quotes.map((q, i) => ({ sel: `.brief-quote:nth-child(${i + 1})`, text: q.text })), `${b.title} · quotes`);
+  const saved = getListen(b.id);
+  const pos = (n) => ({ book: b.id, tab, from: saved?.tab === tab && saved.i < n ? saved.i : 0 });
+  if (tab === 'chapters') {
+    const next = Math.max(0, br.chapters.findIndex((_, i) => !(br.read || []).includes(i)));
+    return listenChapter(b, saved?.tab === 'chapters' && saved.i < br.chapters.length ? saved.i : next);
+  }
+  if (tab === 'ideas') return speak(br.ideas.map((x, i) => ({ sel: `.brief-idea:nth-child(${i + 1})`, text: `${x.title}. ${x.text} ${x.try ? 'Try this: ' + x.try : ''}` })), `${b.title} · key ideas`, pos(br.ideas.length));
+  if (tab === 'quotes') return speak(br.quotes.map((q, i) => ({ sel: `.brief-quote:nth-child(${i + 1})`, text: q.text })), `${b.title} · quotes`, pos(br.quotes.length));
   const els = $$('#readable h2, #readable p');
   els.forEach((el, i) => { el.dataset.say = i; });
-  speak(els.map((el, i) => ({ sel: `#readable [data-say="${i}"]`, text: el.textContent })), `${b.title} · summary`);
+  speak(els.map((el, i) => ({ sel: `#readable [data-say="${i}"]`, text: el.textContent })), `${b.title} · summary`, pos(els.length));
 }
 function listenChapter(b, i) {
   const c = b.brief.chapters[i]; if (!c) return;
@@ -1584,6 +1683,7 @@ function listenChapter(b, i) {
   if ((ui.briefTab || 'summary') !== 'chapters') { ui.briefTab = 'chapters'; render(); }
   const d = $$('.brief-ch')[i]; if (d) d.open = true;
   speak([{ sel: `.brief-ch:nth-child(${i + 1})`, text: `Chapter ${i + 1}. ${c.title}. ${c.summary} ${c.keep ? 'One idea to keep: ' + c.keep : ''}` }], `Chapter ${i + 1} · ${c.title}`);
+  setListen(b.id, { tab: 'chapters', i, total: b.brief.chapters.length });
 }
 
 // ============ READING TIMER ============
@@ -2819,6 +2919,36 @@ document.addEventListener('click', async (e) => {
     case 'lookup-word': lookupWord(el); break;
     case 'scan': scanModal(el.dataset.book || (location.hash.startsWith('#/book/') ? location.hash.split('/')[2] : '')); break;
     case 'scan-from-form': scanModal($('#modal-body [name=bookId]')?.value || ''); break;
+    case 'briefs-view': ui.briefsView = el.dataset.value; ui.briefSelect = null; render(); break;
+    case 'briefs-filter': ui.briefFilter = el.dataset.value; render(); break;
+    case 'briefs-select': ui.briefSelect = ui.briefSelect ? null : new Set(); render(); break;
+    case 'briefs-pick': { const s2 = ui.briefSelect; if (!s2) break; s2.has(id) ? s2.delete(id) : s2.add(id); render(); break; }
+    case 'briefs-select-all': $$('[data-action=briefs-pick]').forEach((x) => ui.briefSelect.add(x.dataset.id)); render(); break;
+    case 'briefs-delete-selected': {
+      const ids = [...(ui.briefSelect || [])];
+      if (!ids.length || !confirm(`Delete ${plural(ids.length, 'brief')}? The books stay in your library, with any quotes you saved.`)) break;
+      for (const bid of ids) { const bk = getBook(bid); if (bk) { delete bk.brief; setListen(bid, null); } }
+      ui.briefSelect = null; save(); toast(`Deleted ${plural(ids.length, 'brief')}`);
+      break;
+    }
+    case 'brief-fav': {
+      const bk = getBook(id); if (!bk?.brief) break;
+      bk.brief.fav = !bk.brief.fav; save();
+      toast(bk.brief.fav ? 'Added to favourites' : 'Removed from favourites');
+      break;
+    }
+    case 'brief-save-all': {
+      const books = el.dataset.scope === 'all' ? db.books.filter((x) => x.brief) : [getBook(id)].filter(Boolean);
+      const q = el.dataset.scope === 'all' ? (ui.briefQ || '').trim().toLowerCase() : '';
+      let n = 0;
+      for (const bk of books) for (const x of bk.brief.quotes) {
+        if (q && !`${x.text} ${bk.title} ${bk.author}`.toLowerCase().includes(q)) continue;
+        if (db.items.some((it) => it.bookId === bk.id && it.text === x.text)) continue;
+        upsertItem({ kind: 'quote', text: x.text, bookId: bk.id, page: x.page ? String(x.page) : '', chapter: x.chapter || '', tags: [] }); n++;
+      }
+      toast(n ? `Saved ${plural(n, 'quote')} to your notebook — they'll come up in daily review` : 'They’re all saved already');
+      break;
+    }
     case 'brief-reset': Object.assign(briefJob, { stage: '', book: null, err: '' }); render(); break;
     case 'brief-retry': if (briefJob.book) { briefJob.stage = 'confirm'; briefJob.err = ''; render(); } break;
     case 'brief-tab': stopSpeaking(); ui.briefTab = el.dataset.tab; ui.briefOpenCh = null; render(); break;
@@ -2833,7 +2963,14 @@ document.addEventListener('click', async (e) => {
     }
     case 'brief-listen': { const b = getBook(location.hash.split('/')[2]); if (!b?.brief) break; if ((ui.briefTab || 'summary') !== 'summary') { ui.briefTab = 'summary'; render(); } listenToBrief(b); break; }
     case 'brief-listen-ch': listenChapter(getBook(location.hash.split('/')[2]), Number(el.dataset.ch)); break;
-    case 'brief-play': { if (speech.playing) { stopSpeaking(); speech.sub = 'Paused'; paintPlayer(); } else { const b = getBook(location.hash.split('/')[2]); if (b?.brief) listenToBrief(b); } break; }
+    case 'brief-play': {
+      if (speech.playing) { stopSpeaking(); speech.sub = 'Paused'; paintPlayer(); break; }
+      const b = getBook(location.hash.split('/')[2]); if (!b?.brief) break;
+      const saved = getListen(b.id);
+      if (saved && saved.tab !== (ui.briefTab || 'summary')) { ui.briefTab = saved.tab; ui.briefOpenCh = saved.tab === 'chapters' ? saved.i : null; render(); }
+      listenToBrief(b);
+      break;
+    }
     case 'brief-speed':
       speech.speed = (speech.speed + 1) % SPEEDS.length; localStorage.setItem('bibliophile:speech-speed', speech.speed); paintPlayer();
       if (speech.playing) toast('The new speed starts with the next paragraph');
@@ -2849,7 +2986,7 @@ document.addEventListener('click', async (e) => {
     case 'brief-delete': {
       const b = getBook(id);
       if (!b || !confirm(`Delete the brief of “${b.title}”? The book stays in your library.`)) break;
-      stopSpeaking(); delete b.brief; save(); location.hash = '#/briefs'; toast('Brief deleted');
+      stopSpeaking(); delete b.brief; setListen(b.id, null); save(); location.hash = '#/briefs'; toast('Brief deleted');
       break;
     }
     case 'cloze-from': {
