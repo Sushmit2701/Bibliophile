@@ -24,6 +24,7 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
   - the book's best quotes
 - **Checked quotes:** every quote is checked word for word against the book, and any that can't be found are left out. Quotes show their page, or chapter for EPUBs. Save one to your notebook or turn it into a fill-in-the-blank card.
 - **Listening:** your device's own voice reads the summary or any chapter aloud (free and offline), with the paragraph highlighted and a speed control.
+- **Highlighting:** select any words in a summary, chapter card or key idea and tap **✎ Highlight**. They're saved to your notebook under that book, labelled with where they came from (for example *Brief · Chapter 3: …*) and tagged `#brief`, because they're the AI's words, not the author's. They stay marked in the brief; tap a mark to remove it.
 - **Where briefs live:** with the book in your library, and they sync with it.
 - **Privacy:** the book's text is sent to Gemini with your key only when you press **Make the brief**, and on the free plan Google may use it to improve its products. The file itself isn't uploaded or kept. Kindle and Apple Books purchases are copy-protected, so they can't be used.
 - **Finding it:** Briefs is in the sidebar on computers, and under **Library → Briefs** on phones.

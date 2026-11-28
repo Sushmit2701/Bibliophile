@@ -1382,3 +1382,8 @@ body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area
   .bd-card { grid-template-columns: 72px minmax(0, 1fr); gap: 1rem; padding: 1rem; }
   .bd-cover .cover { width: 72px; }
 }
+
+/* ---------- highlighting in briefs ---------- */
+.hl-btn { position: fixed; z-index: 60; transform: translateX(-50%); border: 0; border-radius: 999px; padding: .55rem 1rem; background: var(--text); color: var(--bg); font: 600 .85rem var(--sans); box-shadow: 0 8px 20px -6px rgba(0, 0, 0, .45); cursor: pointer; }
+.brief-hl { background: color-mix(in srgb, #ffd23f 45%, transparent); color: inherit; border-radius: 2px; padding: 0 .05em; cursor: pointer; }
+.hl-hint { margin: -.8rem 0 1.2rem; text-align: center; }

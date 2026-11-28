@@ -257,7 +257,7 @@ function render() {
   else { window.scrollTo(0, 0); main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter'); }
   const due = db.items.length > 0 && !db.reviewLog[today()];
   $$('.review-dot').forEach((d) => d.hidden = !due);
-  if (route !== 'brief') stopSpeaking();
+  if (route !== 'brief') { stopSpeaking(); hlBtn.hidden = true; }
   document.body.classList.toggle('route-brief', route === 'brief');
   if (route === 'brief') { const nav = $('.nav'); document.documentElement.style.setProperty('--navh', getComputedStyle(nav).position === 'fixed' ? nav.offsetHeight + 'px' : '0px'); }
   renderTimerBar(route);
@@ -1646,6 +1646,13 @@ function briefLibrary(all) {
   </section>`;
 }
 
+// Highlights you made in a brief (saved as notebook passages) are marked wherever their words appear.
+function briefHL(b, text) {
+  const hls = (b.brief.highlights || []).filter((h) => getItem(h.item)).flatMap((h) => h.text.split(/\n+/).map((t) => t.trim()).filter((t) => t.length > 2));
+  if (!hls.length) return esc(text);
+  return clozeParts(text, hls).map((x) => (x.hit ? `<mark class="brief-hl" data-action="brief-hl-remove" data-id="${b.id}" title="Saved to your notebook · tap to remove">${esc(x.t)}</mark>` : esc(x.t))).join('');
+}
+
 function viewBrief(id) {
   const b = getBook(id), br = b?.brief;
   if (!br) return `<a href="#/briefs" class="back">← Briefs</a><p class="empty">No brief here. <a href="#/briefs">Make one</a></p>`;
@@ -1654,16 +1661,16 @@ function viewBrief(id) {
   const firstUnread = br.chapters.findIndex((_, i) => !read.has(i));
   const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`]];
   let body = '';
-  if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${esc(p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
+  if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${briefHL(b, p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
   if (tab === 'chapters') body = `<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
     <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => `
       <details class="brief-ch ${read.has(i) ? 'read' : ''}" ${i === ui.briefOpenCh || (ui.briefOpenCh == null && i === firstUnread) ? 'open' : ''}>
         <summary><span class="ch-num">${i + 1}</span><h3>${esc(c.title)}</h3><span class="muted small">${c.page ? 'p. ' + c.page : '2 min'}</span></summary>
-        <p class="ch-body">${esc(c.summary)}</p>
-        ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${esc(c.keep)}</div>` : ''}
+        <p class="ch-body">${briefHL(b, c.summary)}</p>
+        ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${briefHL(b, c.keep)}</div>` : ''}
         <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
       </details>`).join('')}</div>`;
-  if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x, k) => `<div class="brief-idea">${br.ideaRv?.[k]?.tried?.length ? `<span class="tried-pill">✓ Tried${br.ideaRv[k].tried.length > 1 ? ` ${br.ideaRv[k].tried.length}×` : ''} · ${fmtDate(br.ideaRv[k].tried.at(-1))}</span>` : ''}<h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${esc(x.try)}</div>` : ''}</div>`).join('')}</div>`;
+  if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x, k) => `<div class="brief-idea">${br.ideaRv?.[k]?.tried?.length ? `<span class="tried-pill">✓ Tried${br.ideaRv[k].tried.length > 1 ? ` ${br.ideaRv[k].tried.length}×` : ''} · ${fmtDate(br.ideaRv[k].tried.at(-1))}</span>` : ''}<h3>${esc(x.title)}</h3><p>${briefHL(b, x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${briefHL(b, x.try)}</div>` : ''}</div>`).join('')}</div>`;
   const unsavedQuotes = br.quotes.filter((q) => !db.items.some((it) => it.bookId === b.id && it.text === q.text)).length;
   if (tab === 'quotes') body = br.quotes.length ? `${unsavedQuotes ? `<div class="row end save-all-row"><button class="btn" data-action="brief-save-all" data-id="${b.id}">Save all ${unsavedQuotes} to notebook</button></div>` : '<p class="muted small save-all-row">All these quotes are in your notebook ✓</p>'}<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
     const saved = db.items.some((it) => it.bookId === b.id && it.text === q.text);
@@ -1681,6 +1688,7 @@ function viewBrief(id) {
       </div>
     </header>
     <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
+    ${tab !== 'quotes' ? '<p class="hl-hint muted small">Select any words to highlight them; they’re saved to your notebook.</p>' : ''}
     ${body}
     <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
     <div class="brief-player" id="brief-player">
@@ -1734,6 +1742,59 @@ function briefOfTheDay() {
     </div>
   </section>`;
 }
+
+// ---------- highlighting inside a brief ----------
+// Select words on a brief's page and a Highlight button appears; one tap saves them to your notebook.
+let hlPending = null, hlHideTimer = null;
+const hlBtn = document.createElement('button');
+hlBtn.className = 'hl-btn'; hlBtn.type = 'button'; hlBtn.hidden = true; hlBtn.textContent = '✎ Highlight';
+document.body.appendChild(hlBtn);
+function briefSelection() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !location.hash.startsWith('#/brief/')) return null;
+  const range = sel.getRangeAt(0);
+  const host = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('#readable');
+  if (!host(range.startContainer) || !host(range.endContainer)) return null;
+  const text = sel.toString().replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+  if (text.length < 3) return null;
+  // Where in the brief it is: the summary section, chapter, or key idea.
+  const start = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement);
+  const bookId = location.hash.split('/')[2];
+  const b = getBook(bookId); if (!b?.brief) return null;
+  let where = 'Brief', page = '';
+  const ch = start.closest('.brief-ch'), idea = start.closest('.brief-idea');
+  if (ch) { const i = $$('.brief-ch').indexOf(ch); const c = b.brief.chapters[i]; if (c) { where = `Brief · Chapter ${i + 1}: ${c.title}`; page = c.page ? String(c.page) : ''; } }
+  else if (idea) { where = `Brief · Key idea: ${$('h3', idea)?.textContent || ''}`; }
+  else {
+    let h = start.closest('p'); while (h && h.tagName !== 'H2') h = h.previousElementSibling;
+    where = `Brief · ${h ? h.textContent : 'Summary'}`;
+  }
+  return { b, text, where, page, rect: range.getBoundingClientRect() };
+}
+document.addEventListener('selectionchange', () => {
+  const s2 = briefSelection();
+  clearTimeout(hlHideTimer);
+  if (!s2) { hlHideTimer = setTimeout(() => { hlBtn.hidden = true; hlPending = null; }, 400); return; } // a moment's grace so a tap on the button still counts
+  hlPending = s2;
+  // Below the selection, or above it if that would cover the listening bar and bottom menu.
+  const limit = innerHeight - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navh')) || 0) - 140;
+  let top = s2.rect.bottom + 10;
+  if (top > limit) top = Math.max(10, s2.rect.top - 52);
+  const left = Math.max(70, Math.min(innerWidth - 70, s2.rect.left + s2.rect.width / 2));
+  hlBtn.style.top = top + 'px'; hlBtn.style.left = left + 'px';
+  hlBtn.hidden = false;
+});
+function saveBriefHighlight() {
+  const s2 = hlPending; if (!s2) return;
+  const item = upsertItem({ kind: 'highlight', text: s2.text, bookId: s2.b.id, chapter: s2.where, page: s2.page, tags: ['brief'], note: '' });
+  s2.b.brief.highlights = [...(s2.b.brief.highlights || []).filter((h) => getItem(h.item)), { text: s2.text, item: item.id }];
+  hlPending = null; hlBtn.hidden = true;
+  window.getSelection()?.removeAllRanges();
+  save();
+  toast('Highlighted and saved to your notebook');
+}
+hlBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); saveBriefHighlight(); }); // before the tap clears the selection
+hlBtn.addEventListener('click', (e) => { e.preventDefault(); saveBriefHighlight(); });
 
 // ---------- reading aloud with the device's own voice ----------
 const SPEEDS = [1, 1.25, 1.5, 0.85];
@@ -3039,6 +3100,17 @@ document.addEventListener('click', async (e) => {
     case 'lookup-word': lookupWord(el); break;
     case 'scan': scanModal(el.dataset.book || (location.hash.startsWith('#/book/') ? location.hash.split('/')[2] : '')); break;
     case 'scan-from-form': scanModal($('#modal-body [name=bookId]')?.value || ''); break;
+    case 'brief-hl-remove': {
+      if (window.getSelection && !window.getSelection().isCollapsed) break; // selecting, not tapping
+      const bk = getBook(id); if (!bk?.brief) break;
+      const word = el.textContent.trim().toLowerCase();
+      const h = (bk.brief.highlights || []).find((x) => getItem(x.item) && x.text.toLowerCase().includes(word));
+      if (!h || !confirm('Remove this highlight? It will be deleted from your notebook too.')) break;
+      deleteItem(h.item);
+      bk.brief.highlights = bk.brief.highlights.filter((x) => x !== h);
+      save(); toast('Highlight removed');
+      break;
+    }
     case 'brief-day-read': {
       const bk = getBook(id), i = Number(el.dataset.ch);
       bk.brief.read = [...new Set([...(bk.brief.read || []), i])].sort((x, y) => x - y);
