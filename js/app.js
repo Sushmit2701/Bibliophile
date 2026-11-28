@@ -257,7 +257,7 @@ function render() {
   else { window.scrollTo(0, 0); main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter'); }
   const due = db.items.length > 0 && !db.reviewLog[today()];
   $$('.review-dot').forEach((d) => d.hidden = !due);
-  if (route !== 'brief') { stopSpeaking(); hlBtn.hidden = true; }
+  if (route !== 'brief') { stopSpeaking(); hlBtn.hidden = true; markPop.hidden = true; }
   document.body.classList.toggle('route-brief', route === 'brief');
   if (route === 'brief') { const nav = $('.nav'); document.documentElement.style.setProperty('--navh', getComputedStyle(nav).position === 'fixed' ? nav.offsetHeight + 'px' : '0px'); }
   renderTimerBar(route);
@@ -1646,11 +1646,27 @@ function briefLibrary(all) {
   </section>`;
 }
 
-// Highlights you made in a brief (saved as notebook passages) are marked wherever their words appear.
+// Marks you made in a brief: highlights or underlines. They live with the brief (so they sync); a mark goes
+// to your notebook only if you choose "Save to notebook".
+function briefMarks(b) {
+  const br = b.brief;
+  if (br.highlights?.length) { // highlights made before marks existed: they were saved to the notebook
+    br.marks = [...(br.marks || []), ...br.highlights.filter((h) => getItem(h.item)).map((h) => ({ text: h.text, style: 'hl', item: h.item, where: getItem(h.item)?.chapter || '', page: getItem(h.item)?.page || '' }))];
+    delete br.highlights;
+  }
+  return br.marks || [];
+}
 function briefHL(b, text) {
-  const hls = (b.brief.highlights || []).filter((h) => getItem(h.item)).flatMap((h) => h.text.split(/\n+/).map((t) => t.trim()).filter((t) => t.length > 2));
-  if (!hls.length) return esc(text);
-  return clozeParts(text, hls).map((x) => (x.hit ? `<mark class="brief-hl" data-action="brief-hl-remove" data-id="${b.id}" title="Saved to your notebook · tap to remove">${esc(x.t)}</mark>` : esc(x.t))).join('');
+  const marks = briefMarks(b);
+  if (!marks.length) return esc(text);
+  const parts = new Map();
+  marks.forEach((m, k) => m.text.split(/\n+/).map((t) => t.trim()).filter((t) => t.length > 2).forEach((t) => parts.set(t.toLowerCase(), k)));
+  return clozeParts(text, [...parts.keys()]).map((x) => {
+    if (!x.hit) return esc(x.t);
+    const k = parts.get(x.t.toLowerCase()), m = marks[k];
+    const saved = m?.item && getItem(m.item);
+    return `<mark class="${m?.style === 'ul' ? 'brief-ul' : 'brief-hl'}${saved ? ' saved' : ''}" data-action="brief-mark" data-id="${b.id}" data-k="${k}" title="${saved ? 'In your notebook' : 'Tap for options'}">${esc(x.t)}</mark>`;
+  }).join('');
 }
 
 function viewBrief(id) {
@@ -1688,7 +1704,7 @@ function viewBrief(id) {
       </div>
     </header>
     <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
-    ${tab !== 'quotes' ? '<p class="hl-hint muted small">Select any words to highlight them; they’re saved to your notebook.</p>' : ''}
+    ${tab !== 'quotes' ? '<p class="hl-hint muted small">Select any words to highlight or underline them. Tap a mark to save it to your notebook.</p>' : ''}
     ${body}
     <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
     <div class="brief-player" id="brief-player">
@@ -1746,8 +1762,9 @@ function briefOfTheDay() {
 // ---------- highlighting inside a brief ----------
 // Select words on a brief's page and a Highlight button appears; one tap saves them to your notebook.
 let hlPending = null, hlHideTimer = null;
-const hlBtn = document.createElement('button');
-hlBtn.className = 'hl-btn'; hlBtn.type = 'button'; hlBtn.hidden = true; hlBtn.textContent = '✎ Highlight';
+const hlBtn = document.createElement('div');
+hlBtn.className = 'hl-bar'; hlBtn.hidden = true;
+hlBtn.innerHTML = '<button type="button" data-style="hl"><span class="sw-hl">A</span> Highlight</button><button type="button" data-style="ul"><span class="sw-ul">A</span> Underline</button>';
 document.body.appendChild(hlBtn);
 function briefSelection() {
   const sel = window.getSelection();
@@ -1780,21 +1797,45 @@ document.addEventListener('selectionchange', () => {
   const limit = innerHeight - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navh')) || 0) - 140;
   let top = s2.rect.bottom + 10;
   if (top > limit) top = Math.max(10, s2.rect.top - 52);
-  const left = Math.max(70, Math.min(innerWidth - 70, s2.rect.left + s2.rect.width / 2));
+  const left = Math.max(125, Math.min(innerWidth - 125, s2.rect.left + s2.rect.width / 2));
   hlBtn.style.top = top + 'px'; hlBtn.style.left = left + 'px';
   hlBtn.hidden = false;
 });
-function saveBriefHighlight() {
+function addBriefMark(style) {
   const s2 = hlPending; if (!s2) return;
-  const item = upsertItem({ kind: 'highlight', text: s2.text, bookId: s2.b.id, chapter: s2.where, page: s2.page, tags: ['brief'], note: '' });
-  s2.b.brief.highlights = [...(s2.b.brief.highlights || []).filter((h) => getItem(h.item)), { text: s2.text, item: item.id }];
+  const marks = briefMarks(s2.b);
+  s2.b.brief.marks = [...marks, { text: s2.text, style, where: s2.where, page: s2.page, at: new Date().toISOString() }];
   hlPending = null; hlBtn.hidden = true;
   window.getSelection()?.removeAllRanges();
   save();
-  toast('Highlighted and saved to your notebook');
+  toast(`${style === 'ul' ? 'Underlined' : 'Highlighted'} · tap it to save it to your notebook`);
 }
-hlBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); saveBriefHighlight(); }); // before the tap clears the selection
-hlBtn.addEventListener('click', (e) => { e.preventDefault(); saveBriefHighlight(); });
+hlBtn.addEventListener('pointerdown', (e) => { const b2 = e.target.closest('button'); if (!b2) return; e.preventDefault(); addBriefMark(b2.dataset.style); }); // before the tap clears the selection
+hlBtn.addEventListener('click', (e) => { e.preventDefault(); const b2 = e.target.closest('button'); if (b2) addBriefMark(b2.dataset.style); });
+
+// Tapping a mark: a small menu to save it to the notebook, switch highlight/underline, or remove it.
+const markPop = document.createElement('div');
+markPop.className = 'mark-pop'; markPop.hidden = true;
+document.body.appendChild(markPop);
+function openMarkMenu(el, bookId, k) {
+  const b = getBook(bookId), m = briefMarks(b)[k]; if (!m) return;
+  const saved = m.item && getItem(m.item);
+  markPop.innerHTML = `
+    ${saved ? `<span class="mp-saved">✓ In your notebook</span><button type="button" data-action="mark-unsave" data-id="${bookId}" data-k="${k}">Remove from notebook</button>`
+      : `<button type="button" class="mp-main" data-action="mark-save" data-id="${bookId}" data-k="${k}">＋ Save to notebook</button>`}
+    <button type="button" data-action="mark-style" data-id="${bookId}" data-k="${k}">${m.style === 'ul' ? 'Highlight instead' : 'Underline instead'}</button>
+    <button type="button" class="mp-danger" data-action="mark-remove" data-id="${bookId}" data-k="${k}">Remove mark</button>`;
+  markPop.hidden = false;
+  const r2 = el.getBoundingClientRect();
+  const w = Math.min(260, innerWidth - 24);
+  markPop.style.width = w + 'px';
+  markPop.style.left = Math.max(12, Math.min(innerWidth - w - 12, r2.left + r2.width / 2 - w / 2)) + 'px';
+  const below = r2.bottom + 8, h = markPop.offsetHeight;
+  markPop.style.top = (below + h < innerHeight - 150 ? below : Math.max(10, r2.top - h - 8)) + 'px';
+}
+function closeMarkMenu() { markPop.hidden = true; }
+document.addEventListener('click', (e) => { if (!markPop.hidden && !e.target.closest('.mark-pop, [data-action=brief-mark]')) closeMarkMenu(); }, true);
+addEventListener('scroll', () => { if (!markPop.hidden) closeMarkMenu(); }, { passive: true });
 
 // ---------- reading aloud with the device's own voice ----------
 const SPEEDS = [1, 1.25, 1.5, 0.85];
@@ -3100,15 +3141,28 @@ document.addEventListener('click', async (e) => {
     case 'lookup-word': lookupWord(el); break;
     case 'scan': scanModal(el.dataset.book || (location.hash.startsWith('#/book/') ? location.hash.split('/')[2] : '')); break;
     case 'scan-from-form': scanModal($('#modal-body [name=bookId]')?.value || ''); break;
-    case 'brief-hl-remove': {
+    case 'brief-mark': {
       if (window.getSelection && !window.getSelection().isCollapsed) break; // selecting, not tapping
-      const bk = getBook(id); if (!bk?.brief) break;
-      const word = el.textContent.trim().toLowerCase();
-      const h = (bk.brief.highlights || []).find((x) => getItem(x.item) && x.text.toLowerCase().includes(word));
-      if (!h || !confirm('Remove this highlight? It will be deleted from your notebook too.')) break;
-      deleteItem(h.item);
-      bk.brief.highlights = bk.brief.highlights.filter((x) => x !== h);
-      save(); toast('Highlight removed');
+      openMarkMenu(el, id, Number(el.dataset.k));
+      break;
+    }
+    case 'mark-save': case 'mark-unsave': case 'mark-style': case 'mark-remove': {
+      const bk = getBook(id), marks = bk ? briefMarks(bk) : [], k = Number(el.dataset.k), m = marks[k];
+      closeMarkMenu();
+      if (!m) break;
+      if (a === 'mark-save') {
+        const item = upsertItem({ kind: 'highlight', text: m.text, bookId: bk.id, chapter: m.where || 'Brief', page: m.page || '', tags: ['brief'], note: '' });
+        m.item = item.id; toast('Saved to your notebook');
+      } else if (a === 'mark-unsave') {
+        if (m.item && getItem(m.item)) deleteItem(m.item);
+        delete m.item; toast('Removed from your notebook · still marked here');
+      } else if (a === 'mark-style') {
+        m.style = m.style === 'ul' ? 'hl' : 'ul';
+      } else {
+        bk.brief.marks = marks.filter((_, i) => i !== k);
+        toast(m.item && getItem(m.item) ? 'Mark removed · it’s still in your notebook' : 'Mark removed');
+      }
+      save();
       break;
     }
     case 'brief-day-read': {
