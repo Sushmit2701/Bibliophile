@@ -15,6 +15,19 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
 - **Reading log**: record the page you're on and the minutes you read. It tracks progress and marks the book finished when you reach the last page.
 - **Reviews** for each book, with writing prompts. When you finish a book, the app asks you to write a few lines while it's fresh.
 
+**Briefs (needs your free Gemini key)**
+- **Uploading:** upload a non-fiction book as a PDF or EPUB without copy protection. It's read on your device, and the chapters are found from the book's own table of contents.
+- **What you get:**
+  - a summary of about 15 minutes
+  - a 2-minute card for each chapter, with one idea to keep, and progress as you mark chapters read
+  - the key ideas, each with a practical "Try this"
+  - the book's best quotes
+- **Checked quotes:** every quote is checked word for word against the book, and any that can't be found are left out. Quotes show their page, or chapter for EPUBs. Save one to your notebook or turn it into a fill-in-the-blank card.
+- **Listening:** your device's own voice reads the summary or any chapter aloud (free and offline), with the paragraph highlighted and a speed control.
+- **Where briefs live:** with the book in your library, and they sync with it.
+- **Privacy:** the book's text is sent to Gemini with your key only when you press **Make the brief**, and on the free plan Google may use it to improve its products. The file itself isn't uploaded or kept. Kindle and Apple Books purchases are copy-protected, so they can't be used.
+- **Finding it:** Briefs is in the sidebar on computers, and under **Library → Briefs** on phones.
+
 **Scan a page**
 - Tap **📷 Scan a page** on a book (or in the Notebook), photograph the page, and tap the lines you want. **To here** selects everything between two lines.
 - **Saving:** **Save highlight** saves the selected lines straight to your notebook with the book and page number (the page number is filled in for you when it's printed on the page). You can then pick more lines from the same photo.
@@ -139,6 +152,8 @@ js/yearcard.js        "my year in books" story image
 js/covers.js          cover lookup (Open Library → Google Books), saved copies, backup
 js/ai.js              Gemini calls, review tidying, caption / reel templates
 js/scan.js            scan a page: reads photos of pages on your device
+js/briefs.js          briefs: reads PDF/EPUB books on your device, asks Gemini for the brief, checks quotes
+js/vendor/pdfjs/      Mozilla's pdf.js, used to read PDF text (Apache-2.0)
 js/vendor/tesseract/  the bundled Tesseract text reader (Apache-2.0)
 js/cloud.js           optional sign-in and sync (loaded only when switched on)
 js/cloud-config.js    your Supabase project URL and anon key, if built in

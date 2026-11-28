@@ -225,10 +225,12 @@ const routes = {
   foryou: viewForYou,
   settings: viewSettings,
   clubs: viewClubs,
+  briefs: viewBriefs,
+  brief: viewBrief,
   club: viewClub,
   join: viewJoin,
 };
-const NAV_ALIAS = { club: 'clubs', join: 'clubs' };
+const NAV_ALIAS = { club: 'clubs', join: 'clubs', brief: 'briefs' };
 const ui = { // transient UI state that survives re-renders
   libStatus: 'all', libSort: db.settings.libSort || 'year', libQuery: '',
   nKind: 'all', nQuery: '', nTag: '', nFav: false, nBook: '',
@@ -255,6 +257,9 @@ function render() {
   else { window.scrollTo(0, 0); main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter'); }
   const due = db.items.length > 0 && !db.reviewLog[today()];
   $$('.review-dot').forEach((d) => d.hidden = !due);
+  if (route !== 'brief') stopSpeaking();
+  document.body.classList.toggle('route-brief', route === 'brief');
+  if (route === 'brief') { const nav = $('.nav'); document.documentElement.style.setProperty('--navh', getComputedStyle(nav).position === 'fixed' ? nav.offsetHeight + 'px' : '0px'); }
   renderTimerBar(route);
   Sound.show(route === 'timer');
   document.body.classList.toggle('route-timer', route === 'timer');
@@ -558,7 +563,7 @@ function viewLibrary(group) {
   return `
     <header class="page-head">
       <h1>Library</h1>
-      <button class="btn primary" data-action="add-book">+ Add book</button>
+      <div class="row gap"><a class="btn" href="#/briefs">✧ Briefs</a><button class="btn primary" data-action="add-book">+ Add book</button></div>
     </header>
     <div class="toolbar">
       <div class="chips">
@@ -620,6 +625,7 @@ function viewBook(id) {
         <div class="row gap wrap actions">
           <button class="btn primary" data-action="add-item" data-book="${b.id}">+ Add highlight</button>
           <button class="btn" data-action="scan" data-book="${b.id}">📷 Scan a page</button>
+          ${b.brief ? `<a class="btn" href="#/brief/${b.id}">✧ Read the brief</a>` : ''}
           <button class="btn" data-action="timer-start" data-id="${b.id}">Start reading</button>
           <button class="btn" data-action="log-session" data-id="${b.id}">Log reading</button>
           <button class="btn" data-action="edit-book" data-id="${b.id}">Edit</button>
@@ -1358,6 +1364,208 @@ function clearClubData() {
   localStorage.removeItem('bibliophile:club-pushed');
   Clubs?.clearCache();
   for (const k of Object.keys(clubFetch)) delete clubFetch[k];
+}
+
+// ============ BRIEFS ============
+// Upload a non-fiction book (PDF or EPUB): it's read on this device, then Gemini writes a 15-minute
+// summary, chapter cards, key ideas and quotes (every quote checked against the book's own text).
+let Briefs = null;
+const briefJob = { stage: '', book: null, err: '', wait: 0, bookId: '', title: '', author: '' };
+const BRIEF_STEPS = [['read', 'Reading the file on this device'], ['chapters', 'Writing the chapter cards'], ['summary', 'Writing the 15-minute summary'], ['quotes', 'Checking quotes against the book']];
+const briefMinutes = (br) => Math.max(5, Math.round(br.summary.reduce((n, s) => n + s.ps.join(' ').split(/\s+/).length, 0) / 200));
+const listenMinutes = (br) => Math.round(briefMinutes(br) * 200 / 160);
+
+async function startBriefFile(file) {
+  Object.assign(briefJob, { stage: 'read', book: null, err: '', wait: 0 });
+  if (location.hash !== '#/briefs') location.hash = '#/briefs'; else render();
+  try {
+    Briefs ||= await import('./briefs.js');
+    const book = await Briefs.readBook(file, () => {});
+    const norm = (x) => String(x || '').toLowerCase().replace(/^(the|a|an)\s+/, '').replace(/[^a-z0-9]/g, '');
+    const fromName = file.name.replace(/\.(pdf|epub)$/i, '').replace(/[_]+/g, ' ').trim();
+    const title = book.title || fromName;
+    const match = db.books.find((b) => norm(b.title) && (norm(b.title) === norm(title) || norm(fromName).includes(norm(b.title))));
+    Object.assign(briefJob, { stage: 'confirm', book, title: match?.title || title, author: match?.author || book.author || '', bookId: match?.id || '' });
+  } catch (e) {
+    Object.assign(briefJob, { stage: 'error', err: e.message || 'That file couldn’t be read.' });
+  }
+  render();
+}
+
+async function runBrief(fd) {
+  const title = (fd.title || '').trim(), author = (fd.author || '').trim();
+  Object.assign(briefJob, { stage: 'chapters', title, author, err: '', wait: 0 });
+  render();
+  try {
+    const brief = await Briefs.makeBrief(briefJob.book, { title, author }, ({ stage, seconds }) => {
+      if (stage === 'wait') { briefJob.wait = seconds; const t0 = Date.now(); const iv = setInterval(() => { briefJob.wait = Math.max(0, seconds - Math.round((Date.now() - t0) / 1000)); if (!briefJob.wait) clearInterval(iv); if (location.hash === '#/briefs') render(); }, 1000); }
+      else { briefJob.stage = stage; briefJob.wait = 0; }
+      if (location.hash === '#/briefs') render();
+    });
+    if (!brief.summary.length || !brief.chapters.length) throw new Error('The AI didn’t return a complete brief. Try again.');
+    let b = fd.bookId ? getBook(fd.bookId) : null;
+    if (!b) {
+      b = upsertBook({ title: title || brief.detected.title || 'Untitled', author: author || brief.detected.author || '', status: 'want', pages: briefJob.book.pageCount || 0, tags: [] });
+      ensureCover(b);
+    }
+    b.brief = brief;
+    b.updatedAt = new Date().toISOString();
+    save();
+    Object.assign(briefJob, { stage: '', book: null });
+    toast(`Your brief of “${b.title}” is ready`);
+    if (location.hash === '#/briefs') location.hash = '#/brief/' + b.id; else render();
+  } catch (e) {
+    Object.assign(briefJob, { stage: 'error', err: e.message || 'Something went wrong. Try again.' });
+    render();
+  }
+}
+
+function briefJobCard() {
+  const j = briefJob;
+  if (!j.stage) return '';
+  if (j.stage === 'error') return `<section class="card section brief-job"><p class="sync-err">${esc(j.err)}</p><button class="btn" data-action="brief-reset">OK</button>${j.book ? ' <button class="btn primary" data-action="brief-retry">Try again</button>' : ''}</section>`;
+  if (j.stage === 'confirm') {
+    const b = j.book;
+    const opts = db.books.slice().sort((x, y) => x.title.localeCompare(y.title));
+    return `<section class="card section brief-job">
+      <h2>Ready to make the brief</h2>
+      <p class="muted small">Read ${b.words.toLocaleString()} words${b.pageCount ? ` from ${b.pageCount} pages` : ''}${b.structured ? ` in ${b.chapters.filter((c) => !c.front).length} chapters` : '; the chapters will be found by the AI'}.</p>
+      <form class="form" data-form="brief-start">
+        <div class="row gap wrap"><label class="grow">Title <input name="title" value="${esc(j.title)}" required></label><label class="grow">Author <input name="author" value="${esc(j.author)}"></label></div>
+        <label>Keep it with <select name="bookId"><option value="">A new book in my library (Want to read)</option>${opts.map((x) => `<option value="${x.id}" ${x.id === j.bookId ? 'selected' : ''}>${esc(x.title)}${x.author ? ' — ' + esc(x.author) : ''}${x.brief ? ' (replace its brief)' : ''}</option>`).join('')}</select></label>
+        <p class="muted small">The book's text will be sent to Google's Gemini with your key to write the brief. On the free plan, Google may use it to improve its products. The file itself isn't uploaded or kept.</p>
+        <div class="row gap wrap"><button class="btn primary">Make the brief</button><button type="button" class="btn ghost" data-action="brief-reset">Cancel</button></div>
+      </form>
+    </section>`;
+  }
+  const at = BRIEF_STEPS.findIndex(([k]) => k === j.stage);
+  return `<section class="card section brief-job" aria-live="polite">
+    <h2>${esc(j.title || 'Your book')}</h2>
+    <p class="muted small">${j.wait ? `Waiting ${j.wait}s for Google's free per-minute limit, then carrying on…` : 'Making your brief. A whole book takes a minute or two; keep the app open.'}</p>
+    <div class="progress brief-bar"><span style="width:${Math.round(((at + 0.5) / BRIEF_STEPS.length) * 100)}%"></span></div>
+    <ol class="brief-steps">${BRIEF_STEPS.map(([k, label], i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${label}</li>`).join('')}</ol>
+  </section>`;
+}
+
+function viewBriefs() {
+  const withBriefs = db.books.filter((b) => b.brief).sort((a, b) => (b.brief.createdAt || '').localeCompare(a.brief.createdAt || ''));
+  const busy = briefJob.stage && briefJob.stage !== 'error' && briefJob.stage !== 'confirm';
+  return `
+    <header class="page-head"><h1>Briefs</h1></header>
+    <p class="lede muted briefs-lede">Upload a non-fiction book and get a 15-minute summary, chapter-by-chapter cards, the key ideas and its best quotes. Read it, or listen.</p>
+    ${briefJobCard()}
+    ${busy || briefJob.stage === 'confirm' ? '' : `
+    <section class="brief-upload">
+      <div class="bu-icon" aria-hidden="true">⇪</div>
+      <div><h2>Upload a book</h2><p class="muted small">A PDF or EPUB without copy protection (Kindle and Apple Books purchases are protected). It's read on this device.</p></div>
+      <div class="bu-actions">${hasAI()
+        ? '<label class="btn primary">Choose a file<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-brief-file hidden></label>'
+        : '<a class="btn primary" href="#/settings">Add your free Gemini key first</a><span class="muted small">Briefs are written by Gemini, using your own key (Settings → AI assistant).</span>'}</div>
+    </section>`}
+    ${withBriefs.length ? `<div class="brief-list">${withBriefs.map((b) => {
+      const br = b.brief, read = (br.read || []).length;
+      return `<a class="brief-card" href="#/brief/${b.id}">${cover(b, 'md')}
+        <div><h3>${esc(b.title)}</h3><div class="muted small">${esc(b.author)}</div>
+          <div class="brief-meta"><span>${briefMinutes(br)}-min summary</span><span>${plural(br.chapters.length, 'chapter')}</span><span>listen ≈ ${listenMinutes(br)} min</span></div>
+          <div class="progress brief-bar"><span style="width:${(read / br.chapters.length) * 100}%"></span></div>
+          <div class="muted small">${read === br.chapters.length ? 'All chapters read ✓' : `${read} of ${br.chapters.length} chapters read`}</div></div></a>`;
+    }).join('')}</div>` : briefJob.stage ? '' : '<p class="empty">Your briefs will appear here.</p>'}`;
+}
+
+function viewBrief(id) {
+  const b = getBook(id), br = b?.brief;
+  if (!br) return `<a href="#/briefs" class="back">← Briefs</a><p class="empty">No brief here. <a href="#/briefs">Make one</a></p>`;
+  const tab = ui.briefTab || 'summary';
+  const read = new Set(br.read || []);
+  const firstUnread = br.chapters.findIndex((_, i) => !read.has(i));
+  const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`]];
+  let body = '';
+  if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${esc(p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
+  if (tab === 'chapters') body = `<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
+    <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => `
+      <details class="brief-ch ${read.has(i) ? 'read' : ''}" ${i === ui.briefOpenCh || (ui.briefOpenCh == null && i === firstUnread) ? 'open' : ''}>
+        <summary><span class="ch-num">${i + 1}</span><h3>${esc(c.title)}</h3><span class="muted small">${c.page ? 'p. ' + c.page : '2 min'}</span></summary>
+        <p class="ch-body">${esc(c.summary)}</p>
+        ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${esc(c.keep)}</div>` : ''}
+        <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
+      </details>`).join('')}</div>`;
+  if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x) => `<div class="brief-idea"><h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${esc(x.try)}</div>` : ''}</div>`).join('')}</div>`;
+  if (tab === 'quotes') body = br.quotes.length ? `<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
+    const saved = db.items.some((it) => it.bookId === b.id && it.text === q.text);
+    return `<div class="brief-quote"><blockquote>“${esc(q.text)}”</blockquote>
+      <div class="bq-foot"><span class="verified" title="This exact sentence was found in your copy of the book">✓ In the book${q.page ? ` · p. ${q.page}` : q.chapter ? ` · ${esc(q.chapter)}` : ''}</span>
+      <span>${saved ? '<span class="muted small">Saved ✓</span>' : `<button class="link-btn small" data-action="brief-save-quote" data-id="${b.id}" data-q="${i}">Save to notebook</button>`} <button class="link-btn small" data-action="brief-blank-quote" data-id="${b.id}" data-q="${i}">Make a fill-in card</button></span></div></div>`;
+  }).join('')}</div>` : '<p class="empty">None of the suggested quotes could be found word for word in the book, so none are shown.</p>';
+  return `
+    <a href="#/briefs" class="back">← Briefs</a>
+    <header class="brief-head">${cover(b, 'md')}
+      <div class="grow"><span class="eyebrow">Brief</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}${br.source?.pages ? ` <span class="muted">· ${br.source.pages} pages</span>` : ''}</p>
+        <div class="brief-chips"><span>◷ ${briefMinutes(br)}-min read</span><span>${plural(br.chapters.length, 'chapter')}</span><span>🎧 ≈ ${listenMinutes(br)} min</span></div>
+        <div class="row gap wrap brief-start"><button class="btn primary" data-action="brief-listen">▶ Listen to the summary</button>${firstUnread >= 0 ? `<button class="btn" data-action="brief-continue">Continue: chapter ${firstUnread + 1}</button>` : ''}<a class="btn ghost" href="#/book/${b.id}">The book</a></div>
+      </div>
+    </header>
+    <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
+    ${body}
+    <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
+    <div class="brief-player" id="brief-player">
+      <button class="bp-play" data-action="brief-play" aria-label="${speech.playing ? 'Pause' : 'Listen'}">${speech.playing ? '❚❚' : '▶'}</button>
+      <div class="bp-now"><div class="bp-what">${esc(speech.label || 'Listen to this brief')}</div><div class="bp-sub muted small">${esc(speech.sub || 'Read aloud by your device’s voice · free, works offline')}</div></div>
+      <button class="bp-speed" data-action="brief-speed" aria-label="Reading speed">${SPEEDS[speech.speed]}×</button>
+    </div>`;
+}
+
+// ---------- reading aloud with the device's own voice ----------
+const SPEEDS = [1, 1.25, 1.5, 0.85];
+const speech = { playing: false, queue: [], label: '', sub: '', speed: Number(localStorage.getItem('bibliophile:speech-speed') || 0) % SPEEDS.length };
+function paintPlayer() {
+  const el = $('#brief-player'); if (!el) return;
+  $('.bp-play', el).textContent = speech.playing ? '❚❚' : '▶';
+  $('.bp-what', el).textContent = speech.label || 'Listen to this brief';
+  $('.bp-sub', el).textContent = speech.sub || 'Read aloud by your device’s voice · free, works offline';
+  $('.bp-speed', el).textContent = SPEEDS[speech.speed] + '×';
+}
+function speak(items, label) {
+  stopSpeaking();
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { toast('This browser can’t read aloud. Try Chrome or Safari.'); return; }
+  Object.assign(speech, { queue: items, label, playing: true });
+  speakNext();
+}
+function speakNext() {
+  $$('.speaking').forEach((e) => e.classList.remove('speaking'));
+  const it = speech.queue.shift();
+  if (!it) { speech.playing = false; speech.sub = 'Finished'; paintPlayer(); return; }
+  const el = it.sel ? $(it.sel) : null;
+  if (el) { el.classList.add('speaking'); el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+  const u = new SpeechSynthesisUtterance(it.text);
+  u.rate = SPEEDS[speech.speed]; u.lang = 'en-GB';
+  u.onend = () => { if (speech.playing) speakNext(); };
+  u.onerror = (e) => { if (e.error !== 'interrupted' && e.error !== 'canceled') { speech.playing = false; paintPlayer(); } };
+  speechSynthesis.speak(u);
+  speech.sub = it.text.length > 90 ? it.text.slice(0, 90) + '…' : it.text;
+  paintPlayer();
+}
+function stopSpeaking() {
+  if (!speech.playing && !speech.queue.length) return;
+  speech.playing = false; speech.queue = [];
+  try { speechSynthesis.cancel(); } catch {}
+  $$('.speaking').forEach((e) => e.classList.remove('speaking'));
+  paintPlayer();
+}
+function listenToBrief(b) {
+  const br = b.brief, tab = ui.briefTab || 'summary';
+  if (tab === 'chapters') return listenChapter(b, Math.max(0, br.chapters.findIndex((_, i) => !(br.read || []).includes(i))));
+  if (tab === 'ideas') return speak(br.ideas.map((x, i) => ({ sel: `.brief-idea:nth-child(${i + 1})`, text: `${x.title}. ${x.text} ${x.try ? 'Try this: ' + x.try : ''}` })), `${b.title} · key ideas`);
+  if (tab === 'quotes') return speak(br.quotes.map((q, i) => ({ sel: `.brief-quote:nth-child(${i + 1})`, text: q.text })), `${b.title} · quotes`);
+  const els = $$('#readable h2, #readable p');
+  els.forEach((el, i) => { el.dataset.say = i; });
+  speak(els.map((el, i) => ({ sel: `#readable [data-say="${i}"]`, text: el.textContent })), `${b.title} · summary`);
+}
+function listenChapter(b, i) {
+  const c = b.brief.chapters[i]; if (!c) return;
+  ui.briefOpenCh = i;
+  if ((ui.briefTab || 'summary') !== 'chapters') { ui.briefTab = 'chapters'; render(); }
+  const d = $$('.brief-ch')[i]; if (d) d.open = true;
+  speak([{ sel: `.brief-ch:nth-child(${i + 1})`, text: `Chapter ${i + 1}. ${c.title}. ${c.summary} ${c.keep ? 'One idea to keep: ' + c.keep : ''}` }], `Chapter ${i + 1} · ${c.title}`);
 }
 
 // ============ READING TIMER ============
@@ -2593,6 +2801,39 @@ document.addEventListener('click', async (e) => {
     case 'lookup-word': lookupWord(el); break;
     case 'scan': scanModal(el.dataset.book || (location.hash.startsWith('#/book/') ? location.hash.split('/')[2] : '')); break;
     case 'scan-from-form': scanModal($('#modal-body [name=bookId]')?.value || ''); break;
+    case 'brief-reset': Object.assign(briefJob, { stage: '', book: null, err: '' }); render(); break;
+    case 'brief-retry': if (briefJob.book) { briefJob.stage = 'confirm'; briefJob.err = ''; render(); } break;
+    case 'brief-tab': stopSpeaking(); ui.briefTab = el.dataset.tab; ui.briefOpenCh = null; render(); break;
+    case 'brief-continue': { stopSpeaking(); ui.briefTab = 'chapters'; ui.briefOpenCh = null; render(); $('.brief-ch[open]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break; }
+    case 'brief-read': {
+      const b = getBook(id), i = Number(el.dataset.ch), set = new Set(b.brief.read || []);
+      if (set.has(i)) set.delete(i); else { set.add(i); toast(`Chapter ${i + 1} read · ${set.size} of ${b.brief.chapters.length}`); }
+      b.brief.read = [...set].sort((x, y) => x - y);
+      ui.briefOpenCh = set.has(i) ? b.brief.chapters.findIndex((_, k) => !set.has(k)) : i;
+      save();
+      break;
+    }
+    case 'brief-listen': { const b = getBook(location.hash.split('/')[2]); if (!b?.brief) break; if ((ui.briefTab || 'summary') !== 'summary') { ui.briefTab = 'summary'; render(); } listenToBrief(b); break; }
+    case 'brief-listen-ch': listenChapter(getBook(location.hash.split('/')[2]), Number(el.dataset.ch)); break;
+    case 'brief-play': { if (speech.playing) { stopSpeaking(); speech.sub = 'Paused'; paintPlayer(); } else { const b = getBook(location.hash.split('/')[2]); if (b?.brief) listenToBrief(b); } break; }
+    case 'brief-speed':
+      speech.speed = (speech.speed + 1) % SPEEDS.length; localStorage.setItem('bibliophile:speech-speed', speech.speed); paintPlayer();
+      if (speech.playing) toast('The new speed starts with the next paragraph');
+      break;
+    case 'brief-save-quote': case 'brief-blank-quote': {
+      const b = getBook(id), q = b?.brief?.quotes[Number(el.dataset.q)]; if (!q) break;
+      let item = db.items.find((it) => it.bookId === b.id && it.text === q.text);
+      if (!item) item = upsertItem({ kind: 'quote', text: q.text, bookId: b.id, page: q.page ? String(q.page) : '', chapter: q.chapter || '', tags: [] });
+      if (a === 'brief-blank-quote') { itemForm(item); setTimeout(() => { const f = $('#modal-body [name=cloze]'); f?.focus(); }, 50); toast('Type the words to hide, then Save'); }
+      else toast('Saved to your notebook');
+      break;
+    }
+    case 'brief-delete': {
+      const b = getBook(id);
+      if (!b || !confirm(`Delete the brief of “${b.title}”? The book stays in your library.`)) break;
+      stopSpeaking(); delete b.brief; save(); location.hash = '#/briefs'; toast('Brief deleted');
+      break;
+    }
     case 'cloze-from': {
       const src = getItem(id);
       const picked = (ui.lastSelection || '').replace(/\s+/g, ' ').trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
@@ -2678,6 +2919,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.scanFile !== undefined && el.files?.[0]) { runScan(el.files[0]); el.value = ''; return; }
+  if (el.dataset.briefFile !== undefined && el.files?.[0]) { startBriefFile(el.files[0]); el.value = ''; return; }
   if (el.dataset.coverUpload) {
     const f = el.files?.[0];
     if (f) useUploadedCover(getBook(el.dataset.coverUpload), f).then(() => { closeModal(); toast('Cover saved'); }).catch(() => toast('Couldn’t read that image'));
@@ -2798,6 +3040,8 @@ document.addEventListener('submit', (e) => {
     save(); applyTheme(); toast('Settings saved');
   } else if (type === 'cover-url') {
     saveChosenCover(getBook(fd.id), (fd.url || '').trim());
+  } else if (type === 'brief-start') {
+    runBrief(fd);
   } else if (type === 'cloze') {
     ui.clozeGuess = (fd.guess || '').trim(); ui.revealed = true; render();
   } else if (type === 'club-book') {

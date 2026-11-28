@@ -45,11 +45,14 @@ function quotaInfo(data) {
   };
 }
 
-async function call(model, prompt, key) {
+async function call(model, prompt, key, opts = {}) {
   const res = await fetch(`${API}/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7 } }),
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: opts.temperature ?? 0.7, ...(opts.json ? { responseMimeType: 'application/json' } : {}), ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}) },
+    }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -98,7 +101,20 @@ function friendly(e) {
 
 // Ask Gemini. Tries the best free model; if Google says that model has no free allowance (limit 0)
 // or today's allowance is used up, it moves to the next free model — each model has its own allowance.
-export async function ask(prompt, key = db.settings.geminiKey) {
+// opts: { json, temperature, maxTokens, onWait(seconds) } — with onWait, a per-minute limit waits and retries
+// instead of giving up (used for long jobs like book briefs).
+export async function ask(prompt, key = db.settings.geminiKey, opts = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await askOnce(prompt, key, opts); }
+    catch (e) {
+      if (!opts.onWait || !e.waitSeconds || attempt >= 4) throw e;
+      opts.onWait(e.waitSeconds);
+      await new Promise((r) => setTimeout(r, e.waitSeconds * 1000));
+    }
+  }
+}
+
+async function askOnce(prompt, key, opts) {
   if (!key) throw new Error('Add a free Gemini API key in Settings to use AI.');
   const st = db.settings;
   const day = pacificDay();
@@ -111,7 +127,7 @@ export async function ask(prompt, key = db.settings.geminiKey) {
   let sawDaily = false, lastErr = null;
   for (const model of candidates) {
     try {
-      const out = await call(model, prompt, key);
+      const out = await call(model, prompt, key, opts);
       if (!st.geminiModelManual) st.geminiAuto = model;
       countUse(); save({ quiet: true });
       return out;
@@ -120,7 +136,9 @@ export async function ask(prompt, key = db.settings.geminiKey) {
       if (e.status === 404) continue;                                   // retired model name
       if (e.status === 429 && e.quota?.minute && !e.quota.zero && !e.quota.daily) {
         save({ quiet: true });
-        throw new Error(`Google’s free tier only allows a few requests a minute. Try again in ${e.quota.retry || 60} seconds.`);
+        const err = new Error(`Google’s free tier only allows a few requests a minute. Try again in ${e.quota.retry || 60} seconds.`);
+        err.waitSeconds = Math.min(90, (e.quota.retry || 60) + 2);
+        throw err;
       }
       if (e.status === 429) {                                           // daily allowance used, or no free allowance
         st.geminiSpent[model] = e.quota?.zero ? `zero:${Date.now()}` : day;

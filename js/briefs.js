@@ -1,0 +1,274 @@
+// Briefs: turn a non-fiction book you own (PDF or EPUB) into a 15-minute summary, chapter cards,
+// key ideas and checked quotes.
+// The file is read on this device (pdf.js for PDFs; EPUBs are unzipped by the browser itself).
+// Only the book's text is sent to Gemini, with your own key, and only when you press "Make the brief".
+
+import { ask } from './ai.js';
+
+const VENDOR = new URL('vendor/', import.meta.url).href;
+const MAX_CHARS = 1_400_000; // about 350k tokens: far more than a typical non-fiction book
+
+// ---------- reading the file ----------
+export async function readBook(file, onStep = () => {}) {
+  const name = file.name || 'book';
+  const isPdf = /\.pdf$/i.test(name) || file.type === 'application/pdf';
+  const isEpub = /\.epub$/i.test(name) || file.type === 'application/epub+zip';
+  if (!isPdf && !isEpub) throw new Error('Choose a PDF or EPUB file.');
+  const buf = await file.arrayBuffer();
+  const book = isPdf ? await readPdf(buf, onStep) : await readEpub(buf, onStep);
+  const words = book.chapters.reduce((n, c) => n + c.text.split(/\s+/).length, 0);
+  if (words < 2000) throw new Error(isPdf ? 'This PDF has almost no text in it. It may be photos of pages, which Briefs can’t read yet.' : 'This EPUB has almost no text in it.');
+  return { ...book, words, fileName: name, kind: isPdf ? 'pdf' : 'epub' };
+}
+
+// PDF: text page by page; chapters from the PDF's own outline when it has one.
+async function readPdf(buf, onStep) {
+  const pdfjs = await import(VENDOR + 'pdfjs/pdf.min.js');
+  pdfjs.GlobalWorkerOptions.workerSrc = VENDOR + 'pdfjs/pdf.worker.min.js';
+  let doc;
+  try { doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, enableXfa: false }).promise; }
+  catch (e) { throw new Error(/password/i.test(e.message) ? 'This PDF is password-protected.' : 'That PDF couldn’t be opened.'); }
+  const info = (await doc.getMetadata().catch(() => null))?.info || {};
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const tc = await page.getTextContent();
+    let text = '';
+    for (const it of tc.items) text += (it.str || '') + (it.hasEOL ? '\n' : ' ');
+    pages.push(cleanText(text));
+    page.cleanup();
+    if (i % 10 === 0) onStep({ stage: 'read', p: i / doc.numPages });
+  }
+  let starts = [];
+  try {
+    const outline = (await doc.getOutline()) || [];
+    for (const o of outline) {
+      let dest = o.dest;
+      if (typeof dest === 'string') dest = await doc.getDestination(dest);
+      if (!Array.isArray(dest) || !dest[0]) continue;
+      const idx = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+      starts.push({ title: (o.title || '').trim(), page: idx });
+    }
+  } catch { starts = []; }
+  starts = starts.filter((s, i, a) => s.title && (i === 0 || s.page > a[i - 1].page));
+  let chapters;
+  if (starts.length >= 3) {
+    chapters = starts.map((s, i) => ({ title: s.title, from: s.page, to: (starts[i + 1]?.page ?? pages.length) - 1 }))
+      .map((c) => ({ title: c.title, page: c.from + 1, text: pages.slice(c.from, c.to + 1).map((t, k) => `⟦p. ${c.from + k + 1}⟧ ${t}`).join('\n') }));
+    if (starts[0].page > 2) chapters.unshift({ title: '', page: 1, text: pages.slice(0, starts[0].page).map((t, k) => `⟦p. ${k + 1}⟧ ${t}`).join('\n'), front: true });
+  } else {
+    // No outline: one block with page markers; Gemini finds the chapters.
+    chapters = [{ title: '', page: 1, text: pages.map((t, k) => `⟦p. ${k + 1}⟧ ${t}`).join('\n'), whole: true }];
+  }
+  doc.destroy();
+  return { title: cleanMeta(info.Title), author: cleanMeta(info.Author), pages, pageCount: pages.length, chapters: dropBackMatter(chapters), structured: starts.length >= 3 };
+}
+
+// EPUB: a zip of web pages. Read the reading order (spine) and the table of contents.
+async function readEpub(buf, onStep) {
+  const zip = unzip(buf);
+  const read = async (path) => new TextDecoder().decode(await zip.get(decodeURIComponent(path).replace(/^\//, '')));
+  if (!zip.has('META-INF/container.xml')) throw new Error('That EPUB file looks damaged.');
+  if (zip.has('META-INF/encryption.xml') && /EncryptedData/.test(await read('META-INF/encryption.xml')) && !/obfuscation/i.test(await read('META-INF/encryption.xml'))) {
+    throw new Error('This EPUB is copy-protected (DRM), so its text can’t be read. Books from Kindle or Apple Books are usually protected.');
+  }
+  const xml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+  const container = xml(await read('META-INF/container.xml'));
+  const opfPath = container.querySelector('rootfile')?.getAttribute('full-path');
+  if (!opfPath) throw new Error('That EPUB file looks damaged.');
+  const base = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
+  const resolve = (from, href) => {
+    const parts = (from + href.split('#')[0]).split('/');
+    const out = [];
+    for (const p of parts) { if (p === '..') out.pop(); else if (p && p !== '.') out.push(p); }
+    return out.join('/');
+  };
+  const opf = xml(await read(opfPath));
+  const meta = (tag) => [...opf.getElementsByTagName('*')].find((e) => e.localName === tag)?.textContent?.trim() || '';
+  const manifest = {};
+  for (const it of [...opf.getElementsByTagName('*')].filter((e) => e.localName === 'item')) {
+    manifest[it.getAttribute('id')] = { href: resolve(base, it.getAttribute('href') || ''), type: it.getAttribute('media-type') || '', props: it.getAttribute('properties') || '' };
+  }
+  const spine = [...opf.getElementsByTagName('*')].filter((e) => e.localName === 'itemref').map((e) => manifest[e.getAttribute('idref')]).filter(Boolean);
+  // Chapter titles from the table of contents (EPUB 3 nav, or EPUB 2 NCX).
+  const titles = {};
+  const nav = Object.values(manifest).find((m) => /\bnav\b/.test(m.props));
+  const ncx = Object.values(manifest).find((m) => m.type === 'application/x-dtbncx+xml');
+  try {
+    if (nav) {
+      const d = new DOMParser().parseFromString(await read(nav.href), 'application/xhtml+xml');
+      const tocNav = [...d.getElementsByTagName('nav')].find((n) => /toc/.test(n.getAttribute('epub:type') || n.getAttributeNS('http://www.idpf.org/2007/ops', 'type') || '')) || d.getElementsByTagName('nav')[0];
+      for (const a of tocNav ? tocNav.getElementsByTagName('a') : []) { const f = resolve(nav.href.slice(0, nav.href.lastIndexOf('/') + 1), a.getAttribute('href') || ''); titles[f] ||= a.textContent.trim(); }
+    } else if (ncx) {
+      const d = xml(await read(ncx.href));
+      for (const np of [...d.getElementsByTagName('*')].filter((e) => e.localName === 'navPoint')) {
+        const label = [...np.getElementsByTagName('*')].find((e) => e.localName === 'text')?.textContent.trim();
+        const src = [...np.getElementsByTagName('*')].find((e) => e.localName === 'content')?.getAttribute('src');
+        if (label && src) { const f = resolve(ncx.href.slice(0, ncx.href.lastIndexOf('/') + 1), src); titles[f] ||= label; }
+      }
+    }
+  } catch { /* no table of contents: headings are used instead */ }
+  const chapters = [];
+  let i = 0;
+  for (const item of spine) {
+    i++;
+    if (!/html/.test(item.type) || !zip.has(item.href)) continue;
+    const html = await read(item.href);
+    let d = new DOMParser().parseFromString(html, 'application/xhtml+xml');
+    if (d.getElementsByTagName('parsererror').length) d = new DOMParser().parseFromString(html, 'text/html');
+    const body = d.getElementsByTagName('body')[0];
+    if (!body) continue;
+    const blocks = [...body.querySelectorAll('h1,h2,h3,h4,p,li,blockquote,pre')].filter((el) => !el.querySelector('p,li'));
+    const text = cleanText((blocks.length ? blocks.map((b) => b.textContent) : [body.textContent]).join('\n\n'));
+    const heading = body.querySelector('h1,h2,h3')?.textContent?.trim() || '';
+    const title = titles[item.href] || heading;
+    const words = text.split(/\s+/).length;
+    if (!titles[item.href] && words < 400) continue;               // cover, copyright, dedication…
+    if (!titles[item.href] && chapters.length && !heading) chapters[chapters.length - 1].text += '\n\n' + text; // continuation file
+    else chapters.push({ title, text });
+    if (i % 5 === 0) onStep({ stage: 'read', p: i / spine.length });
+  }
+  return { title: meta('title'), author: meta('creator'), pages: null, pageCount: null, chapters: dropBackMatter(chapters), structured: chapters.length >= 3 };
+}
+
+const BACK = /^(contents|table of contents|copyright|acknowledg|index|about the authors?|also by|dedication|cover|title page|notes|endnotes|bibliography|references|further reading|praise for|permissions|credits|newsletter)/i;
+function dropBackMatter(chs) {
+  return chs.filter((c) => !BACK.test((c.title || '').trim()) && c.text.split(/\s+/).length > 60);
+}
+const cleanMeta = (s) => (s && !/^(untitled|microsoft word|document\d*|\s*)$/i.test(s.trim()) ? s.trim() : '');
+function cleanText(t) {
+  return String(t || '').replace(/­/g, '').replace(/([A-Za-z])-\s*\n\s*([a-z])/g, '$1$2').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Minimal zip reader (EPUBs are zips). Uses the browser's own decompression.
+function unzip(buf) {
+  const dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('That EPUB file looks damaged.');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const entries = new Map();
+  const dec = new TextDecoder();
+  for (let n = 0; n < count && dv.getUint32(p, true) === 0x02014b50; n++) {
+    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true);
+    const nameLen = dv.getUint16(p + 28, true), extra = dv.getUint16(p + 30, true), comment = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    entries.set(dec.decode(new Uint8Array(buf, p + 46, nameLen)), { method, size, local });
+    p += 46 + nameLen + extra + comment;
+  }
+  return {
+    has: (name) => entries.has(name),
+    async get(name) {
+      const e = entries.get(name);
+      if (!e) throw new Error('Missing ' + name);
+      const start = e.local + 30 + dv.getUint16(e.local + 26, true) + dv.getUint16(e.local + 28, true);
+      const data = new Uint8Array(buf, start, e.size);
+      if (e.method === 0) return data;
+      if (e.method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('This browser can’t open EPUB files. Try a PDF, or update your browser.');
+      return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    },
+  };
+}
+
+// ---------- making the brief ----------
+function bookForPrompt(book) {
+  let out = '', n = 0;
+  for (const c of book.chapters) {
+    out += c.whole ? c.text : `\n\n=== ${c.front ? 'Front matter' : `Chapter ${++n}${c.title ? ': ' + c.title : ''}`} ===\n${c.text}`;
+  }
+  return out.length > MAX_CHARS ? out.slice(0, MAX_CHARS) + '\n\n[The rest of the book was cut to fit.]' : out;
+}
+
+function parseJSON(text) {
+  const t = String(text).replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
+  try { return JSON.parse(t); } catch { /* fall through */ }
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
+  throw new Error('The AI’s answer was cut off. Try again; it usually works the second time.');
+}
+
+export async function makeBrief(book, { title, author }, onStep = () => {}) {
+  const text = bookForPrompt(book);
+  const about = `the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''}`;
+  const style = 'Write in clear, warm, plain British English for a smart reader who finds non-fiction hard going. No jargon unless you explain it. Never invent facts, studies or examples that are not in the book.';
+  const onWait = (s) => onStep({ stage: 'wait', seconds: s });
+
+  // 1. Chapter cards
+  onStep({ stage: 'chapters' });
+  const known = book.chapters.filter((c) => !c.front && !c.whole).map((c, i) => `${i + 1}. ${c.title || '(untitled)'}`);
+  const chPrompt = `You are summarising ${about} for a reading app. ${style}
+
+${known.length ? `The book's chapters are marked below with "=== Chapter N ===". Write exactly one card for each of these ${known.length} chapters, in order:\n${known.join('\n')}` : 'The book is not divided for you. Find its own chapters (or parts, if it has no chapters) from the text, in order. Page markers look like ⟦p. 12⟧.'}
+
+For each chapter return:
+- "title": the chapter's title (short; no "Chapter 3:" prefix)
+- "summary": 90 to 140 words on what the chapter argues and why it matters
+- "keep": one sentence, the single idea worth remembering from it
+${known.length ? '' : '- "page": the page number where it starts, from the page markers\n'}
+Skip front and back matter (contents, acknowledgements, notes, index). Return JSON only: {"chapters":[{"title":"","summary":"","keep":""${known.length ? '' : ',"page":0'}}]}
+
+BOOK TEXT:
+${text}`;
+  const chOut = parseJSON(await ask(chPrompt, undefined, { json: true, temperature: 0.4, maxTokens: 16000, onWait }));
+  const chapters = (chOut.chapters || []).filter((c) => c && c.summary).map((c, i) => ({
+    title: String(c.title || book.chapters[i]?.title || `Part ${i + 1}`).replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || `Part ${i + 1}`,
+    summary: String(c.summary).trim(), keep: String(c.keep || '').trim(), page: Number(c.page) || book.chapters.filter((x) => !x.front)[i]?.page || null,
+  }));
+
+  // 2. The 15-minute summary, key ideas and quotes
+  onStep({ stage: 'summary' });
+  const sumPrompt = `You are writing a brief of ${about} for a reading app, so someone can understand the book in about 15 minutes. ${style}
+
+Return JSON only, in this shape:
+{"title":"","author":"","summary":[{"heading":"","paragraphs":[""]}],"ideas":[{"title":"","idea":"","try":""}],"quotes":[""],"forWhom":""}
+
+- "title" and "author": as printed in the book.
+- "summary": 2,200 to 2,600 words in 5 to 7 sections with short, plain headings. Start with "The big idea", end with "What to take away". Explain the argument, the best evidence and examples the book uses, and where it is strongest and weakest.
+- "ideas": the 6 to 8 key ideas. "idea" is one or two sentences; "try" is one practical thing to do this week, based on the book.
+- "quotes": 8 of the book's most memorable sentences, copied EXACTLY, word for word, from the text below (each 8 to 45 words). Do not paraphrase, shorten or join sentences.
+- "forWhom": one sentence on who would get most from reading the whole book.
+
+BOOK TEXT:
+${text}`;
+  const out = parseJSON(await ask(sumPrompt, undefined, { json: true, temperature: 0.5, maxTokens: 12000, onWait }));
+
+  // 3. Check every quote against the actual text; keep only the ones that are really in the book.
+  onStep({ stage: 'quotes' });
+  const quotes = verifyQuotes(out.quotes || [], book);
+  return {
+    v: 1,
+    createdAt: new Date().toISOString(),
+    source: { file: book.fileName, kind: book.kind, pages: book.pageCount, words: book.words },
+    detected: { title: String(out.title || '').trim(), author: String(out.author || '').trim() },
+    forWhom: String(out.forWhom || '').trim(),
+    summary: (out.summary || []).filter((s) => s && s.paragraphs?.length).map((s) => ({ h: String(s.heading || '').trim(), ps: s.paragraphs.map((p) => String(p).trim()).filter(Boolean) })),
+    chapters,
+    ideas: (out.ideas || []).filter((x) => x && x.idea).map((x) => ({ title: String(x.title || '').trim(), text: String(x.idea).trim(), try: String(x.try || '').trim() })),
+    quotes,
+    read: [],
+  };
+}
+
+// ---------- checking quotes ----------
+const norm = (s) => String(s).toLowerCase()
+  .replace(/[‘’‛′]/g, "'").replace(/[“”„″]/g, '"').replace(/[‐‑‒–—―]/g, '-')
+  .replace(/⟦p\. \d+⟧/g, ' ').replace(/([a-z])-\s+([a-z])/g, '$1$2')
+  .replace(/[^a-z0-9']+/g, ' ').replace(/\s+/g, ' ').trim();
+
+export function verifyQuotes(quotes, book) {
+  const parts = book.pages ? book.pages.map((t, i) => ({ text: norm(t), page: i + 1 })) : book.chapters.map((c, i) => ({ text: norm(c.text), chapter: c.title || `Part ${i + 1}` }));
+  let all = '';
+  const starts = parts.map((p) => { const s = all.length; all += p.text + ' '; return s; });
+  const out = [];
+  for (const q of quotes) {
+    const text = String(q || '').replace(/^["“'‘]+|["”'’]+$/g, '').trim();
+    const n = norm(text);
+    if (n.split(' ').length < 6) continue;
+    const at = all.indexOf(n);
+    if (at < 0) continue; // not found word for word: leave it out rather than risk a made-up quote
+    let k = 0; while (k + 1 < starts.length && starts[k + 1] <= at) k++;
+    if (!out.some((o) => norm(o.text) === n)) out.push({ text, page: parts[k].page || null, chapter: parts[k].chapter || '' });
+  }
+  return out;
+}
