@@ -12,11 +12,11 @@ These are now built:
 - **Quotes:** a page with the quotes from every brief, and **Save all** (on that page or on a brief) to send them to your notebook and daily review.
 - **Deleting:** **Select** to delete several briefs at once. The books stay in your library.
 - **Listening:** picks up where you stopped.
+- **Key ideas in daily review:** a couple of "Did you try it?" nudges a day, plus a ✦ Key ideas review theme.
+- **Today's brief on Home:** the next unread chapter, or an idea to try once every brief is finished.
 
 **Still to do from this list**
 - **Filter by tag or genre.**
-- **Key ideas in daily review:** each "Try this" comes back as a gentle nudge ("Did you try…?"), alongside passages and fill-in cards.
-- **A brief of the day on Home:** one chapter card or key idea each day from a book you haven't finished.
 - **My takeaways:** your own note on each chapter or brief, saved to the notebook like any other note.
 - **Re-make a single chapter card** if one came out thin, without redoing the whole brief.
 - **A sleep timer** for listening in bed.

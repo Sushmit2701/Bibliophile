@@ -1364,3 +1364,21 @@ body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area
 
 .brief-upload-bar { display: flex; gap: .9rem; align-items: center; flex-wrap: wrap; margin: -.4rem 0 1.6rem; }
 @media (max-width: 760px) { .brief-tools > * { width: auto; } .brief-tools input[type=search] { flex-basis: 100%; } .brief-tools select { flex: 1 1 auto; } .brief-tools .btn { flex: none; } }
+
+/* ---------- Key ideas in review, and today's brief on Home ---------- */
+.idea-card .idea-title { margin: .2rem 0 .4rem; font: 500 1.7rem/1.2 var(--display); text-wrap: balance; }
+.idea-try { margin: 1rem auto 0; max-width: 34rem; padding: .7rem 1rem; border-radius: 14px; background: var(--accent-soft); text-align: left; }
+.idea-try b { display: block; font: 600 .62rem var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin-bottom: .15rem; }
+.idea-ask { text-align: center; font: italic 1.1rem var(--serif); color: var(--text-soft); margin: .4rem 0 .2rem; }
+.tried-pill { align-self: flex-start; font: 600 .66rem var(--sans); color: #2f8a4f; background: color-mix(in srgb, #2f8a4f 14%, transparent); border-radius: 999px; padding: .15rem .55rem; }
+.bd-card { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 1.4rem; padding: 1.3rem; border-radius: var(--radius); background: var(--surface); box-shadow: var(--raise); }
+.bd-cover .cover { width: 110px; }
+.bd-text { min-width: 0; display: flex; flex-direction: column; gap: .35rem; }
+.bd-text .eyebrow { font: 600 .62rem var(--sans); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.bd-text h3 { margin: 0; font: 500 1.5rem/1.2 var(--display); text-wrap: balance; }
+.bd-summary { margin: .2rem 0 0; font: 1.05rem/1.6 var(--serif); }
+.bd-actions { margin-top: .6rem; }
+@media (max-width: 760px) {
+  .bd-card { grid-template-columns: 72px minmax(0, 1fr); gap: 1rem; padding: 1rem; }
+  .bd-cover .cover { width: 72px; }
+}

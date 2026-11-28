@@ -347,6 +347,8 @@ function viewHome() {
       </div>
     </div>
 
+    ${briefOfTheDay()}
+
     ${homePicks()}
 
     <section class="section">
@@ -719,18 +721,77 @@ function viewNotes() {
   `;
 }
 
+// Key ideas from your briefs come back in daily review as "Did you try it?" nudges.
+// Their spacing lives with the brief (brief.ideaRv), so it syncs like the rest of the brief.
+function allIdeas() {
+  return db.books.filter((b) => b.brief?.ideas?.length).flatMap((b) => b.brief.ideas.map((x, i) => ({ b, x, i, st: b.brief.ideaRv?.[i] || null })));
+}
+function ideaIsDue(t) {
+  if (t.st?.retired) return false;
+  return (t.st?.due || addDays((t.b.brief.createdAt || today()).slice(0, 10), 1)) <= today();
+}
+function getIdea(key) {
+  const [, bid, i] = String(key).split(':');
+  const b = getBook(bid), x = b?.brief?.ideas?.[Number(i)];
+  return x ? { b, x, i: Number(i), st: b.brief.ideaRv?.[Number(i)] || null } : null;
+}
+const ideaKey = (t) => `idea:${t.b.id}:${t.i}`;
+function dueIdeaKeys(limit) {
+  const due = allIdeas().filter(ideaIsDue);
+  const seed = hashHue(today());
+  return due.map((t, k) => [((k + 1) * 2654435761 + seed) % 1000, t]).sort((a, c) => a[0] - c[0]).slice(0, limit).map(([, t]) => ideaKey(t));
+}
+function reviewIdea(key, answer) {
+  const t = getIdea(key); if (!t) return;
+  const rv = { ...(t.st || {}), seen: (t.st?.seen || 0) + 1, last: today() };
+  if (answer === 'tried') { rv.tried = [...(rv.tried || []), today()]; rv.interval = Math.min(180, Math.max(14, Math.round((rv.interval || 6) * 2.5))); }
+  else if (answer === 'later') rv.interval = 2;
+  else rv.retired = true;
+  rv.due = addDays(today(), rv.interval || 2);
+  t.b.brief.ideaRv = { ...(t.b.brief.ideaRv || {}), [t.i]: rv };
+  db.reviewLog[today()] = (db.reviewLog[today()] || 0) + 1;
+  save();
+}
+function reviewIdeaCard(key, queue, streak, theme) {
+  const t = getIdea(key);
+  const tried = t.st?.tried || [];
+  return `
+    <header class="page-head">
+      <h1>${theme ? esc(themeName(theme)) : 'Daily review'}</h1>
+      <span class="muted">${ui.reviewIdx + 1} / ${queue.length}${streak ? ` · ${plural(streak, 'day')} streak` : ''}</span>
+    </header>
+    <div class="progress thin"><span style="width:${(ui.reviewIdx / queue.length) * 100}%"></span></div>
+    ${reviewThemes()}
+    <div class="review-stage">
+      <article class="item review-card idea-card">
+        <div class="item-top"><span class="kind-badge">Key idea · try this</span></div>
+        <h2 class="idea-title">${esc(t.x.title)}</h2>
+        <blockquote class="big">${esc(t.x.text)}</blockquote>
+        ${t.x.try ? `<div class="idea-try"><b>Try this</b>${esc(t.x.try)}</div>` : ''}
+        <div class="attribution">— from your brief of <a href="#/brief/${t.b.id}">${esc(t.b.title)}</a>${tried.length ? ` · you've tried it ${tried.length === 1 ? 'once' : plural(tried.length, 'time')}, last on ${fmtDate(tried[tried.length - 1])}` : ''}</div>
+      </article>
+      <p class="idea-ask">${tried.length ? 'Did you try it again?' : 'Did you try it?'}</p>
+      <div class="review-buttons">
+        <button class="btn primary" data-action="review-idea" data-value="tried" title="Comes back in a few weeks">Yes, I tried it</button>
+        <button class="btn" data-action="review-idea" data-value="later" title="Comes back in a couple of days">Not yet, remind me</button>
+        <button class="btn ghost" data-action="review-idea" data-value="never" title="Stop showing this idea">Not for me</button>
+      </div>
+    </div>`;
+}
+
 // Themed reviews: everything, favourites, fill-in-the-blank cards, one tag, or one book.
 function themeName(t) {
   if (!t || t.type === 'all') return 'Everything';
   if (t.type === 'fav') return 'Favourites';
   if (t.type === 'cloze') return 'Fill in the blank';
+  if (t.type === 'ideas') return 'Key ideas';
   if (t.type === 'tag') return '#' + t.value;
   if (t.type === 'book') return getBook(t.value)?.title || 'This book';
   return '';
 }
 function reviewThemes() {
   const live = db.items.filter((i) => i.text && !i.rv?.archived);
-  if (live.length < 2) return '';
+  if (live.length < 2 && !allIdeas().length) return '';
   const cur = ui.reviewTheme || { type: 'all' };
   const count = (t) => live.filter((i) => themeMatches(i, t)).length;
   const tagCounts = {};
@@ -739,10 +800,12 @@ function reviewThemes() {
   const books = db.books.map((b) => [b, live.filter((i) => i.bookId === b.id).length]).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]);
   const chip = (t, label, n) => `<button class="chip ${cur.type === t.type && (cur.value || '') === (t.value || '') ? 'on' : ''}" data-action="review-theme" data-type="${t.type}" data-value="${esc(t.value || '')}">${label}${n != null ? ` <span class="count">${n}</span>` : ''}</button>`;
   const fav = count({ type: 'fav' }), cloze = count({ type: 'cloze' });
+  const ideas = allIdeas().filter((t) => !t.st?.retired).length;
   return `<div class="review-themes" role="group" aria-label="What to review">
     ${chip({ type: 'all' }, 'Everything')}
     ${fav ? chip({ type: 'fav' }, '♥ Favourites', fav) : ''}
     ${cloze ? chip({ type: 'cloze' }, '▁ Fill in the blank', cloze) : ''}
+    ${ideas ? chip({ type: 'ideas' }, '✦ Key ideas', ideas) : ''}
     ${tags.map(([t, n]) => chip({ type: 'tag', value: t }, '#' + esc(t), n)).join('')}
     ${books.length ? `<select class="theme-book" data-change="reviewBook" aria-label="Review one book"><option value="">One book…</option>${books.map(([b, n]) => `<option value="${b.id}" ${cur.type === 'book' && cur.value === b.id ? 'selected' : ''}>${esc(b.title)} (${n})</option>`).join('')}</select>` : ''}
   </div>`;
@@ -753,11 +816,19 @@ function viewReview() {
   if (!ui.reviewQueue) {
     const doneToday = (db.reviewLog[today()] || 0) >= db.settings.dailyReview;
     // A themed review is there whenever you want one; the everyday review stops when today's is done.
-    ui.reviewQueue = doneToday && !theme ? [] : buildReviewQueue(theme); ui.reviewIdx = 0; ui.revealed = false; ui.clozeGuess = '';
+    if (theme?.type === 'ideas') {
+      const due = dueIdeaKeys(db.settings.dailyReview || 5);
+      const rest = allIdeas().filter((t) => !t.st?.retired && !due.includes(ideaKey(t))).map(ideaKey).sort(() => Math.random() - 0.5);
+      ui.reviewQueue = [...due, ...rest].slice(0, Math.max(db.settings.dailyReview || 5, due.length));
+    } else {
+      ui.reviewQueue = doneToday && !theme ? [] : buildReviewQueue(theme);
+      if (!theme && !doneToday) ui.reviewQueue.push(...dueIdeaKeys(2)); // a couple of "Did you try it?" nudges a day
+    }
+    ui.reviewIdx = 0; ui.revealed = false; ui.clozeGuess = '';
   }
   const queue = ui.reviewQueue;
   const streak = reviewStreak();
-  if (!db.items.length) {
+  if (!db.items.length && !allIdeas().length) {
     return `<header class="page-head"><h1>Daily review</h1></header>
       <p class="empty">Save a few highlights first — they'll come back to you here, a handful a day, spaced out so you remember them.</p>`;
   }
@@ -772,6 +843,10 @@ function viewReview() {
           <a class="btn primary" href="#/">Home</a>
         </div>
       </div>`;
+  }
+  if (String(queue[ui.reviewIdx]).startsWith('idea:')) {
+    if (getIdea(queue[ui.reviewIdx])) return reviewIdeaCard(queue[ui.reviewIdx], queue, streak, theme);
+    ui.reviewIdx++; return viewReview();
   }
   const item = getItem(queue[ui.reviewIdx]);
   if (!item) { ui.reviewIdx++; return viewReview(); }
@@ -1588,7 +1663,7 @@ function viewBrief(id) {
         ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${esc(c.keep)}</div>` : ''}
         <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
       </details>`).join('')}</div>`;
-  if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x) => `<div class="brief-idea"><h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${esc(x.try)}</div>` : ''}</div>`).join('')}</div>`;
+  if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x, k) => `<div class="brief-idea">${br.ideaRv?.[k]?.tried?.length ? `<span class="tried-pill">✓ Tried${br.ideaRv[k].tried.length > 1 ? ` ${br.ideaRv[k].tried.length}×` : ''} · ${fmtDate(br.ideaRv[k].tried.at(-1))}</span>` : ''}<h3>${esc(x.title)}</h3><p>${esc(x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${esc(x.try)}</div>` : ''}</div>`).join('')}</div>`;
   const unsavedQuotes = br.quotes.filter((q) => !db.items.some((it) => it.bookId === b.id && it.text === q.text)).length;
   if (tab === 'quotes') body = br.quotes.length ? `${unsavedQuotes ? `<div class="row end save-all-row"><button class="btn" data-action="brief-save-all" data-id="${b.id}">Save all ${unsavedQuotes} to notebook</button></div>` : '<p class="muted small save-all-row">All these quotes are in your notebook ✓</p>'}<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
     const saved = db.items.some((it) => it.bookId === b.id && it.text === q.text);
@@ -1613,6 +1688,51 @@ function viewBrief(id) {
       <div class="bp-now"><div class="bp-what">${esc(speech.playing ? speech.label : getListen(b.id) ? 'Carry on where you stopped' : 'Listen to this brief')}</div><div class="bp-sub muted small">${esc(speech.playing ? speech.sub : getListen(b.id) ? `${{ summary: 'Summary', chapters: 'Chapter', ideas: 'Key idea', quotes: 'Quote' }[getListen(b.id).tab]} · ${getListen(b.id).tab === 'chapters' ? getListen(b.id).i + 1 : `part ${getListen(b.id).i + 1} of ${getListen(b.id).total}`}` : 'Read aloud by your device’s voice · free, works offline')}</div></div>
       <button class="bp-speed" data-action="brief-speed" aria-label="Reading speed">${SPEEDS[speech.speed]}×</button>
     </div>`;
+}
+
+// Today's brief on Home: the next chapter of a brief you haven't finished (a different one each day),
+// or, when every brief is finished, one of its key ideas.
+function briefOfTheDay() {
+  const open = db.books.filter((b) => b.brief?.chapters?.length && (b.brief.read || []).length < b.brief.chapters.length)
+    .sort((a, b) => (a.brief.createdAt || '').localeCompare(b.brief.createdAt || ''));
+  const head = (title) => `<div class="section-head"><h2>${title}</h2><a href="#/briefs" class="more">All briefs →</a></div>`;
+  if (open.length) {
+    const b = open[(hashHue(today()) + (ui.briefDayOffset || 0)) % open.length];
+    const br = b.brief;
+    const i = br.chapters.findIndex((_, k) => !(br.read || []).includes(k));
+    const c = br.chapters[i];
+    return `<section class="section brief-day">${head('Today’s brief')}
+      <div class="bd-card">
+        <a class="bd-cover" href="#/brief/${b.id}">${cover(b, 'md')}</a>
+        <div class="bd-text">
+          <span class="eyebrow">${esc(b.title)} · chapter ${i + 1} of ${br.chapters.length} · 2 min</span>
+          <h3>${esc(c.title)}</h3>
+          <p class="bd-summary">${esc(c.summary)}</p>
+          ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${esc(c.keep)}</div>` : ''}
+          <div class="row gap wrap bd-actions">
+            <button class="btn primary" data-action="brief-day-read" data-id="${b.id}" data-ch="${i}">Mark as read</button>
+            <button class="btn" data-action="brief-day-listen" data-id="${b.id}" data-ch="${i}">▶ Listen</button>
+            ${open.length > 1 ? '<button class="btn ghost" data-action="brief-day-other">Another book</button>' : ''}
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+  const ideas = allIdeas().filter((t) => !t.st?.retired);
+  if (!ideas.length) return '';
+  const t = ideas[(hashHue(today()) + (ui.briefDayOffset || 0)) % ideas.length];
+  return `<section class="section brief-day">${head('An idea to try today')}
+    <div class="bd-card">
+      <a class="bd-cover" href="#/brief/${t.b.id}">${cover(t.b, 'md')}</a>
+      <div class="bd-text">
+        <span class="eyebrow">From your brief of ${esc(t.b.title)}</span>
+        <h3>${esc(t.x.title)}</h3>
+        <p class="bd-summary">${esc(t.x.text)}</p>
+        ${t.x.try ? `<div class="ch-keep"><b>Try this</b>${esc(t.x.try)}</div>` : ''}
+        ${ideas.length > 1 ? '<div class="row gap wrap bd-actions"><button class="btn ghost" data-action="brief-day-other">Another idea</button></div>' : ''}
+      </div>
+    </div>
+  </section>`;
 }
 
 // ---------- reading aloud with the device's own voice ----------
@@ -2919,6 +3039,21 @@ document.addEventListener('click', async (e) => {
     case 'lookup-word': lookupWord(el); break;
     case 'scan': scanModal(el.dataset.book || (location.hash.startsWith('#/book/') ? location.hash.split('/')[2] : '')); break;
     case 'scan-from-form': scanModal($('#modal-body [name=bookId]')?.value || ''); break;
+    case 'brief-day-read': {
+      const bk = getBook(id), i = Number(el.dataset.ch);
+      bk.brief.read = [...new Set([...(bk.brief.read || []), i])].sort((x, y) => x - y);
+      save();
+      toast(bk.brief.read.length === bk.brief.chapters.length ? `That’s the whole of “${bk.title}”. Well done` : `Chapter ${i + 1} read · ${bk.brief.read.length} of ${bk.brief.chapters.length}`);
+      break;
+    }
+    case 'brief-day-listen': {
+      const bk = getBook(id), i = Number(el.dataset.ch);
+      ui.briefTab = 'chapters'; ui.briefOpenCh = i;
+      location.hash = '#/brief/' + id;
+      setTimeout(() => listenChapter(bk, i), 80);
+      break;
+    }
+    case 'brief-day-other': ui.briefDayOffset = (ui.briefDayOffset || 0) + 1; render(); break;
     case 'briefs-view': ui.briefsView = el.dataset.value; ui.briefSelect = null; render(); break;
     case 'briefs-filter': ui.briefFilter = el.dataset.value; render(); break;
     case 'briefs-select': ui.briefSelect = ui.briefSelect ? null : new Set(); render(); break;
@@ -3052,6 +3187,13 @@ document.addEventListener('click', async (e) => {
     case 'sp-disconnect': if (confirm('Disconnect Spotify from this browser?')) { Spotify.disconnect(); render(); toast('Spotify disconnected'); } break;
     case 'shuffle-daily': ui.dailyOffset += 1 + Math.floor(Math.random() * 7); render(); break;
     case 'reveal': ui.revealed = true; render(); break;
+    case 'review-idea': {
+      const ans = el.dataset.value;
+      reviewIdea(ui.reviewQueue[ui.reviewIdx], ans);
+      ui.reviewIdx++; render();
+      toast(ans === 'tried' ? 'Nice. It’ll come back in a few weeks' : ans === 'later' ? 'It’ll come back in a couple of days' : 'You won’t see this one again');
+      break;
+    }
     case 'review-theme':
       ui.reviewTheme = { type: el.dataset.type, value: el.dataset.value || '' };
       ui.reviewQueue = null; render();
@@ -3062,6 +3204,11 @@ document.addEventListener('click', async (e) => {
       break;
     case 'review-more': {
       const seen = new Set(ui.reviewQueue);
+      if (ui.reviewTheme?.type === 'ideas') {
+        const more = allIdeas().filter((t) => !t.st?.retired && !seen.has(ideaKey(t))).map(ideaKey).slice(0, 5);
+        if (!more.length) { toast("You've seen every idea for now"); break; }
+        ui.reviewQueue.push(...more); render(); break;
+      }
       const th = ui.reviewTheme && ui.reviewTheme.type !== 'all' ? ui.reviewTheme : null;
       const more = db.items.filter((i) => !seen.has(i.id) && !i.rv?.archived && i.text && themeMatches(i, th)).sort(() => Math.random() - 0.5).slice(0, 5).map((i) => i.id);
       if (!more.length) { toast("You've seen everything for now"); break; }
