@@ -257,8 +257,14 @@ async function askJSON(prompt, opts, listKey) {
 const S = (type, extra = {}) => ({ type, ...extra });
 const CHAPTER_SCHEMA = (withPage) => S('OBJECT', {
   properties: { chapters: S('ARRAY', { items: S('OBJECT', {
-    properties: { title: S('STRING'), summary: S('STRING'), keep: S('STRING'), ...(withPage ? { page: S('INTEGER') } : {}) },
-    required: ['title', 'summary', 'keep'],
+    properties: {
+      title: S('STRING'), summary: S('STRING'), keep: S('STRING'), leftOut: S('STRING'), outcome: S('STRING'),
+      points: S('ARRAY', { items: S('OBJECT', { properties: { title: S('STRING'), text: S('STRING') }, required: ['title', 'text'] }) }),
+      stories: S('ARRAY', { items: S('OBJECT', { properties: { title: S('STRING'), text: S('STRING'), shows: S('STRING') }, required: ['title', 'text'] }) }),
+      actions: S('ARRAY', { items: S('STRING') }),
+      ...(withPage ? { page: S('INTEGER') } : {}),
+    },
+    required: ['title', 'summary', 'points', 'outcome', 'keep'],
   }) }) },
   required: ['chapters'],
 });
@@ -271,76 +277,135 @@ const SUMMARY_SCHEMA = S('OBJECT', {
   },
   required: ['summary', 'ideas', 'quotes'],
 });
+const PLAN_SCHEMA = S('OBJECT', {
+  properties: {
+    start: S('STRING'),
+    plan: S('ARRAY', { items: S('OBJECT', { properties: { text: S('STRING'), why: S('STRING'), when: S('STRING', { enum: ['today', 'week', 'habit'] }), chapter: S('INTEGER') }, required: ['text', 'when'] }) }),
+  },
+  required: ['plan'],
+});
 
 // Chapter cards are made a few chapters at a time, sending only those chapters' text.
+// Deep cards are long, so four chapters per request at most.
 function chapterBatches(book) {
   const real = book.chapters.filter((c) => !c.front && !c.whole);
   const batches = [];
   let cur = [], chars = 0;
   real.forEach((c, i) => {
-    if (cur.length && (cur.length >= 6 || chars + c.text.length > 300_000)) { batches.push(cur); cur = []; chars = 0; }
+    if (cur.length && (cur.length >= 4 || chars + c.text.length > 250_000)) { batches.push(cur); cur = []; chars = 0; }
     cur.push({ ...c, n: i + 1 }); chars += c.text.length;
   });
   if (cur.length) batches.push(cur);
   return batches;
 }
 
-export async function makeBrief(book, { title, author }, onStep = () => {}) {
-  const text = bookForPrompt(book);
-  const about = `the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''}`;
-  const style = 'Write in clear, warm, plain British English for a smart reader who finds non-fiction hard going. No jargon unless you explain it. Never invent facts, studies or examples that are not in the book.';
-  const onWait = (s) => onStep({ stage: 'wait', seconds: s });
-  const cardSpec = (withPage) => `For each chapter return:
-- "title": the chapter's title (short; no "Chapter 3:" prefix)
-- "summary": 90 to 140 words on what the chapter argues and why it matters
-- "keep": one sentence, the single idea worth remembering from it
-${withPage ? '- "page": the page number where it starts, from the page markers\n' : ''}`;
+const STYLE = 'Write in clear, warm, plain British English for a smart reader who finds non-fiction hard going. No jargon unless you explain it. Never invent facts, studies, numbers or examples that are not in the book.';
+const DEEP_SPEC = (withPage) => `Write each chapter for someone who will NOT read the book, so they miss nothing that matters.
+Separate substance from filler. Leave out padding, repetition, motivational fluff, the author promoting themselves or other products, and anecdotes that add nothing.
+Keep what carries the chapter: its claims, the reasoning, the evidence (studies and data, with the numbers when the book gives them), and the best stories and examples.
 
-  // 1. Chapter cards
-  onStep({ stage: 'chapters' });
+For each chapter return:
+- "title": the chapter's title (short; no "Chapter 3:" prefix)
+- "summary": 60 to 100 words, "in short": what the chapter is about and why it matters
+- "points": 3 to 6 key points, in the chapter's order. Each has a short "title" and a "text" of 2 to 5 sentences explaining the point with its reasoning and evidence.
+- "stories": the 1 to 3 best stories, case studies or examples, retold fully enough to make sense on their own (who, what happened, the result), 80 to 180 words each, with "shows": one sentence on what it proves. Use [] if the chapter has none worth keeping.
+- "outcome": 2 or 3 sentences: what the reader really gets from this chapter, the change in thinking or behaviour it argues for.
+- "actions": 0 to 5 specific things the chapter recommends doing, each starting with a verb and saying how or when (for example "Before checking your phone each morning, write down the one task that matters most"). Use [] if the chapter recommends nothing practical.
+- "keep": one sentence, the single idea worth remembering
+- "leftOut": one short sentence on what was left out as filler, or "" if nothing was
+${withPage ? '- "page": the page number where it starts, from the page markers\n' : ''}Aim for 500 to 900 words per chapter in total, more for chapters with more substance, less for thin ones.`;
+
+const cleanChapter = (c, fallback = {}) => ({
+  title: String(c.title || fallback.title || 'Untitled').replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || String(c.title || fallback.title || 'Untitled'),
+  summary: String(c.summary || '').trim(),
+  points: (c.points || []).filter((x) => x && x.text).map((x) => ({ title: String(x.title || '').trim(), text: String(x.text).trim() })),
+  stories: (c.stories || []).filter((x) => x && x.text).map((x) => ({ title: String(x.title || '').trim(), text: String(x.text).trim(), shows: String(x.shows || '').trim() })),
+  outcome: String(c.outcome || '').trim(),
+  actions: (c.actions || []).map((x) => String(x).trim()).filter(Boolean),
+  keep: String(c.keep || '').trim(),
+  leftOut: String(c.leftOut || '').trim(),
+  page: Number(c.page) || fallback.page || null,
+  deep: true,
+});
+
+// Chapter cards, in depth. Used for new briefs and for deepening older ones.
+async function makeChapters(book, about, onStep, onWait) {
   const chapters = [];
   const batches = chapterBatches(book);
   if (batches.length) {
+    let done = 0;
     for (const batch of batches) {
+      onStep({ stage: 'chapters', done, total: batches.reduce((n, x) => n + x.length, 0) });
       const part = batch.map((c) => `\n\n=== Chapter ${c.n}${c.title ? ': ' + c.title : ''} ===\n${c.text}`).join('').slice(0, MAX_CHARS);
-      const prompt = `You are summarising ${about} for a reading app. ${style}
+      const prompt = `You are summarising ${about} for a reading app. ${STYLE}
 
 Below are chapters ${batch[0].n} to ${batch[batch.length - 1].n} of the book. Write exactly one card for each of these ${batch.length} chapters, in order:
 ${batch.map((c) => `${c.n}. ${c.title || '(untitled)'}`).join('\n')}
 
-${cardSpec(false)}
-Return JSON only: {"chapters":[{"title":"","summary":"","keep":""}]}
+${DEEP_SPEC(false)}
+Return JSON only: {"chapters":[{"title":"","summary":"","points":[{"title":"","text":""}],"stories":[{"title":"","text":"","shows":""}],"outcome":"","actions":[""],"keep":"","leftOut":""}]}
 
 CHAPTERS:
 ${part}`;
-      const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 8000, onWait, schema: CHAPTER_SCHEMA(false) }, 'chapters');
-      const cards = (out.chapters || []).filter((c) => c && c.summary);
+      const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 16000, onWait, schema: CHAPTER_SCHEMA(false) }, 'chapters');
+      const cards = (out.chapters || []).filter((c) => c && (c.summary || c.points?.length));
       batch.forEach((c, k) => {
-        const card = cards[k];
-        chapters.push(card
-          ? { title: String(card.title || c.title || `Part ${c.n}`), summary: String(card.summary).trim(), keep: String(card.keep || '').trim(), page: c.page || null }
-          : { title: c.title || `Part ${c.n}`, summary: 'This chapter’s card couldn’t be written this time. Make the brief again to try once more.', keep: '', page: c.page || null, missing: true });
+        chapters.push(cards[k] ? cleanChapter(cards[k], c)
+          : { title: c.title || `Part ${c.n}`, summary: 'This chapter’s card couldn’t be written this time. Make the chapters again to try once more.', points: [], stories: [], outcome: '', actions: [], keep: '', leftOut: '', page: c.page || null, missing: true });
       });
+      done += batch.length;
     }
   } else {
-    // No chapters found in the file: Gemini finds them in the text.
-    const prompt = `You are summarising ${about} for a reading app. ${style}
+    onStep({ stage: 'chapters' });
+    const prompt = `You are summarising ${about} for a reading app. ${STYLE}
 
-The book is not divided for you. Find its own chapters (or parts, if it has no chapters) from the text, in order. Page markers look like ⟦p. 12⟧.
+The book is not divided for you. Find its own chapters (or parts, if it has no chapters) from the text, in order. Page markers look like ⟦p. 12⟧. Skip front and back matter (contents, acknowledgements, notes, index).
 
-${cardSpec(!!book.pages)}
-Skip front and back matter (contents, acknowledgements, notes, index). Return JSON only: {"chapters":[{"title":"","summary":"","keep":""${book.pages ? ',"page":0' : ''}}]}
+${DEEP_SPEC(!!book.pages)}
+Return JSON only: {"chapters":[{"title":"","summary":"","points":[{"title":"","text":""}],"stories":[{"title":"","text":"","shows":""}],"outcome":"","actions":[""],"keep":"","leftOut":""${book.pages ? ',"page":0' : ''}}]}
 
 BOOK TEXT:
-${text}`;
-    const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 16000, onWait, schema: CHAPTER_SCHEMA(!!book.pages) }, 'chapters');
-    (out.chapters || []).filter((c) => c && c.summary).forEach((c, i) => chapters.push({ title: String(c.title || `Part ${i + 1}`), summary: String(c.summary).trim(), keep: String(c.keep || '').trim(), page: Number(c.page) || null }));
+${bookForPrompt(book)}`;
+    const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 32000, onWait, schema: CHAPTER_SCHEMA(!!book.pages) }, 'chapters');
+    (out.chapters || []).filter((c) => c && (c.summary || c.points?.length)).forEach((c, i) => chapters.push(cleanChapter(c, { title: `Part ${i + 1}` })));
   }
-  for (const c of chapters) c.title = c.title.replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || c.title;
+  return chapters;
+}
+
+// One checklist for the whole book, built from the chapters' recommended actions (a small request).
+async function makeActionPlan(chapters, about, onWait) {
+  const material = chapters.map((c, i) => `Chapter ${i + 1}: ${c.title}\nOutcome: ${c.outcome}\nActions:\n${c.actions.map((x) => '- ' + x).join('\n') || '- (none)'}`).join('\n\n');
+  if (!chapters.some((c) => c.actions.length)) return { start: '', plan: [] };
+  const prompt = `You are turning ${about} into a practical action plan for a reading app. ${STYLE}
+
+From the chapter outcomes and actions below, write ONE checklist for the whole book: 8 to 15 items, merging duplicates, most useful first. Each item:
+- "text": one specific thing to do, starting with a verb, saying how or when
+- "why": one short sentence on what it achieves, from the book
+- "when": "today" (a one-off you can do today), "week" (a one-off for this week) or "habit" (something to repeat)
+- "chapter": the chapter number it comes from
+Also "start": the single best first step, in one sentence.
+Only use actions the book actually recommends. Return JSON only: {"start":"","plan":[{"text":"","why":"","when":"today","chapter":1}]}
+
+CHAPTERS:
+${material}`;
+  const out = await askJSON(prompt, { temperature: 0.3, maxTokens: 6000, onWait, schema: PLAN_SCHEMA }, 'plan');
+  return {
+    start: String(out.start || '').trim(),
+    plan: (out.plan || []).filter((x) => x && x.text).map((x) => ({ text: String(x.text).trim(), why: String(x.why || '').trim(), when: ['today', 'week', 'habit'].includes(x.when) ? x.when : 'week', chapter: Number(x.chapter) || null })),
+  };
+}
+
+export async function makeBrief(book, { title, author }, onStep = () => {}) {
+  const text = bookForPrompt(book);
+  const about = `the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''}`;
+  const onWait = (s) => onStep({ stage: 'wait', seconds: s });
+
+  // 1. Chapters, in depth
+  const chapters = await makeChapters(book, about, onStep, onWait);
 
   // 2. The 15-minute summary, key ideas and quotes
   onStep({ stage: 'summary' });
-  const sumPrompt = `You are writing a brief of ${about} for a reading app, so someone can understand the book in about 15 minutes. ${style}
+  const sumPrompt = `You are writing a brief of ${about} for a reading app, so someone can understand the book in about 15 minutes. ${STYLE}
 
 Return JSON only, in this shape:
 {"title":"","author":"","summary":[{"heading":"","paragraphs":[""]}],"ideas":[{"title":"","idea":"","try":""}],"quotes":[""],"forWhom":""}
@@ -356,21 +421,65 @@ ${text}`;
   const out = await askJSON(sumPrompt, { temperature: 0.5, maxTokens: 12000, onWait, schema: SUMMARY_SCHEMA }, 'summary');
   out.ideas ||= []; out.quotes ||= [];
 
-  // 3. Check every quote against the actual text; keep only the ones that are really in the book.
+  // 3. The action plan, from the chapters
+  onStep({ stage: 'plan' });
+  const plan = await makeActionPlan(chapters, about, onWait).catch(() => ({ start: '', plan: [] }));
+
+  // 4. Check every quote against the actual text; keep only the ones that are really in the book.
   onStep({ stage: 'quotes' });
   const quotes = verifyQuotes(out.quotes || [], book);
   return {
-    v: 1,
+    v: 2,
     createdAt: new Date().toISOString(),
     source: { file: book.fileName, kind: book.kind, pages: book.pageCount, words: book.words },
     detected: { title: String(out.title || '').trim(), author: String(out.author || '').trim() },
     forWhom: String(out.forWhom || '').trim(),
     summary: (out.summary || []).filter((s) => s && s.paragraphs?.length).map((s) => ({ h: String(s.heading || '').trim(), ps: s.paragraphs.map((p) => String(p).trim()).filter(Boolean) })),
     chapters,
+    plan: plan.plan, planStart: plan.start,
     ideas: (out.ideas || []).filter((x) => x && x.idea).map((x) => ({ title: String(x.title || '').trim(), text: String(x.idea).trim(), try: String(x.try || '').trim() })),
     quotes,
     read: [],
   };
+}
+
+// Deepen a brief made before chapters went in depth: new chapter cards and an action plan; the summary,
+// ideas, quotes, marks and progress are kept.
+export async function deepenBrief(book, { title, author }, onStep = () => {}) {
+  const about = `the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''}`;
+  const onWait = (s) => onStep({ stage: 'wait', seconds: s });
+  const chapters = await makeChapters(book, about, onStep, onWait);
+  onStep({ stage: 'plan' });
+  const plan = await makeActionPlan(chapters, about, onWait).catch(() => ({ start: '', plan: [] }));
+  return { chapters, plan: plan.plan, planStart: plan.start };
+}
+
+// The book's text, kept on this device only (never synced or uploaded), so a brief can be improved later
+// without choosing the file again.
+const TEXT_DB = 'bibliophile-booktext';
+function textDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(TEXT_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('books');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+export async function saveBookText(bookId, book) {
+  try {
+    const d = await textDb();
+    const { coverBlob, ...rest } = book;
+    await new Promise((res, rej) => { const tx = d.transaction('books', 'readwrite'); tx.objectStore('books').put(rest, bookId); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  } catch { /* storage full or blocked: the brief still works */ }
+}
+export async function loadBookText(bookId) {
+  try {
+    const d = await textDb();
+    return await new Promise((res) => { const r = d.transaction('books').objectStore('books').get(bookId); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); });
+  } catch { return null; }
+}
+export async function forgetBookText(bookId) {
+  try { const d = await textDb(); d.transaction('books', 'readwrite').objectStore('books').delete(bookId); } catch {}
 }
 
 // ---------- checking quotes ----------

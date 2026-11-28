@@ -19,14 +19,17 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
 - **Uploading:** upload a non-fiction book as a PDF or EPUB without copy protection. It's read on your device, and the chapters are found from the book's own table of contents.
 - **What you get:**
   - a summary of about 15 minutes
-  - a 2-minute card for each chapter, with one idea to keep, and progress as you mark chapters read
+  - each chapter in depth, written for someone who won't read the book: *in short*, the argument step by step (with the book's evidence and numbers), the best stories and examples retold properly, *what you really get*, *do this* actions to tick off, one idea to keep, and a line on what was left out as filler
+  - an **Action plan** for the whole book: *start here*, then *today*, *this week* and *make it a habit*, each linked to its chapter, with ticks saved
+  - progress as you mark chapters read
   - the key ideas, each with a practical "Try this"
   - the book's best quotes
 - **Checked quotes:** every quote is checked word for word against the book, and any that can't be found are left out. Quotes show their page, or chapter for EPUBs. Save one to your notebook or turn it into a fill-in-the-blank card.
 - **Listening:** your device's own voice reads the summary or any chapter aloud (free and offline), with the paragraph highlighted and a speed control.
 - **Highlighting and underlining:** select any words in a summary, chapter card or key idea, and choose **Highlight** or **Underline**. Marks stay in the brief (and sync with it); nothing goes to your notebook unless you want it to. Tap a mark to **Save to notebook** (saved under the book, labelled with where it came from, e.g. *Brief · Chapter 3: …*, and tagged `#brief`, since these are the AI's words rather than the author's), switch between highlight and underline, or remove it.
 - **Where briefs live:** with the book in your library, and they sync with it.
-- **Privacy:** the book's text is sent to Gemini with your key only when you press **Make the brief**, and on the free plan Google may use it to improve its products. The file itself isn't uploaded or kept. Kindle and Apple Books purchases are copy-protected, so they can't be used.
+- **Older briefs:** briefs made before chapters went in depth show **Make the chapters deeper**, which redoes only the chapters and adds the action plan, keeping your summary, marks and progress.
+- **Privacy:** the book's text is sent to Gemini with your key only when you press **Make the brief**, and on the free plan Google may use it to improve its products. The file itself isn't uploaded; its extracted text is kept on that device only (never synced), so a brief can be improved later without choosing the file again. Kindle and Apple Books purchases are copy-protected, so they can't be used.
 - **Finding it:** Briefs is in the sidebar on computers, and under **Library → Briefs** on phones.
 
 **Scan a page**

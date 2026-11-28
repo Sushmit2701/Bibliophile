@@ -1446,7 +1446,7 @@ function clearClubData() {
 // summary, chapter cards, key ideas and quotes (every quote checked against the book's own text).
 let Briefs = null;
 const briefJob = { stage: '', book: null, err: '', wait: 0, bookId: '', title: '', author: '' };
-const BRIEF_STEPS = [['read', 'Reading the file on this device'], ['chapters', 'Writing the chapter cards'], ['summary', 'Writing the 15-minute summary'], ['quotes', 'Checking quotes against the book']];
+const BRIEF_STEPS = [['read', 'Reading the file on this device'], ['chapters', 'Writing the chapters in depth'], ['summary', 'Writing the 15-minute summary'], ['plan', 'Building your action plan'], ['quotes', 'Checking quotes against the book']];
 const briefMinutes = (br) => Math.max(5, Math.round(br.summary.reduce((n, s) => n + s.ps.join(' ').split(/\s+/).length, 0) / 200));
 const listenMinutes = (br) => Math.round(briefMinutes(br) * 200 / 160);
 
@@ -1472,7 +1472,8 @@ async function runBrief(fd) {
   Object.assign(briefJob, { stage: 'chapters', title, author, err: '', wait: 0 });
   render();
   try {
-    const brief = await Briefs.makeBrief(briefJob.book, { title, author }, ({ stage, seconds }) => {
+    const brief = await Briefs.makeBrief(briefJob.book, { title, author }, ({ stage, seconds, done, total }) => {
+      if (stage === 'chapters' && total) briefJob.chProgress = `${done} of ${total}`;
       if (stage === 'wait') { briefJob.wait = seconds; const t0 = Date.now(); const iv = setInterval(() => { briefJob.wait = Math.max(0, seconds - Math.round((Date.now() - t0) / 1000)); if (!briefJob.wait) clearInterval(iv); if (location.hash === '#/briefs') render(); }, 1000); }
       else { briefJob.stage = stage; briefJob.wait = 0; }
       if (location.hash === '#/briefs') render();
@@ -1483,6 +1484,7 @@ async function runBrief(fd) {
     else if (!b.isbn && briefJob.book.isbn) b.isbn = briefJob.book.isbn;
     coverForBrief(b, briefJob.book.coverBlob);
     b.brief = brief;
+    Briefs.saveBookText(b.id, briefJob.book);
     b.updatedAt = new Date().toISOString();
     save();
     Object.assign(briefJob, { stage: '', book: null });
@@ -1535,7 +1537,7 @@ function briefJobCard() {
     <h2>${esc(j.title || 'Your book')}</h2>
     <p class="muted small">${j.wait ? `Waiting ${j.wait}s for Google's free per-minute limit, then carrying on…` : 'Making your brief. A whole book takes a minute or two; keep the app open.'}</p>
     <div class="progress brief-bar"><span style="width:${Math.round(((at + 0.5) / BRIEF_STEPS.length) * 100)}%"></span></div>
-    <ol class="brief-steps">${BRIEF_STEPS.map(([k, label], i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${label}</li>`).join('')}</ol>
+    <ol class="brief-steps">${BRIEF_STEPS.map(([k, label], i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${label}${k === 'chapters' && i === at && j.chProgress ? ` · ${j.chProgress} done` : ''}</li>`).join('')}</ol>
   </section>`;
 }
 
@@ -1568,7 +1570,8 @@ function briefTexts(b) {
   const br = b.brief;
   return [['title', `${b.title} ${b.author}`],
     ...br.summary.flatMap((x) => [['summary', x.h], ...x.ps.map((t) => ['summary', t])]),
-    ...br.chapters.map((c, i) => [`chapter ${i + 1}`, `${c.title}. ${c.summary} ${c.keep}`]),
+    ...br.chapters.map((c, i) => [`chapter ${i + 1}`, [c.title, c.summary, ...(c.points || []).map((x) => `${x.title}. ${x.text}`), ...(c.stories || []).map((x) => `${x.title}. ${x.text} ${x.shows}`), c.outcome, ...(c.actions || []), c.keep].filter(Boolean).join(' ')]),
+    ...(br.plan || []).map((x) => ['action plan', `${x.text} ${x.why}`]),
     ...br.ideas.map((x) => ['key idea', `${x.title}. ${x.text} ${x.try}`]),
     ...br.quotes.map((q) => ['quote', q.text])];
 }
@@ -1675,17 +1678,15 @@ function viewBrief(id) {
   const tab = ui.briefTab || 'summary';
   const read = new Set(br.read || []);
   const firstUnread = br.chapters.findIndex((_, i) => !read.has(i));
-  const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`]];
+  const done = br.done || {};
+  const planDone = (br.plan || []).filter((_, k) => done['p' + k]).length;
+  const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['plan', br.plan?.length ? `Action plan ${planDone}/${br.plan.length}` : 'Action plan'], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`]];
+  const shallow = !br.chapters.some((c) => c.deep);
   let body = '';
   if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${briefHL(b, p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
-  if (tab === 'chapters') body = `<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
-    <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => `
-      <details class="brief-ch ${read.has(i) ? 'read' : ''}" ${i === ui.briefOpenCh || (ui.briefOpenCh == null && i === firstUnread) ? 'open' : ''}>
-        <summary><span class="ch-num">${i + 1}</span><h3>${esc(c.title)}</h3><span class="muted small">${c.page ? 'p. ' + c.page : '2 min'}</span></summary>
-        <p class="ch-body">${briefHL(b, c.summary)}</p>
-        ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${briefHL(b, c.keep)}</div>` : ''}
-        <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
-      </details>`).join('')}</div>`;
+  if (tab === 'chapters') body = `${shallow ? deepenCard(b) : ''}<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
+    <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => chapterCard(b, c, i, read, firstUnread)).join('')}</div>`;
+  if (tab === 'plan') body = br.plan?.length ? actionPlan(b) : shallow ? deepenCard(b) : '<p class="empty">This book doesn’t recommend anything specific to do. Its ideas are in Key ideas.</p>';
   if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x, k) => `<div class="brief-idea">${br.ideaRv?.[k]?.tried?.length ? `<span class="tried-pill">✓ Tried${br.ideaRv[k].tried.length > 1 ? ` ${br.ideaRv[k].tried.length}×` : ''} · ${fmtDate(br.ideaRv[k].tried.at(-1))}</span>` : ''}<h3>${esc(x.title)}</h3><p>${briefHL(b, x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${briefHL(b, x.try)}</div>` : ''}</div>`).join('')}</div>`;
   const unsavedQuotes = br.quotes.filter((q) => !db.items.some((it) => it.bookId === b.id && it.text === q.text)).length;
   if (tab === 'quotes') body = br.quotes.length ? `${unsavedQuotes ? `<div class="row end save-all-row"><button class="btn" data-action="brief-save-all" data-id="${b.id}">Save all ${unsavedQuotes} to notebook</button></div>` : '<p class="muted small save-all-row">All these quotes are in your notebook ✓</p>'}<div class="brief-quotes" id="readable">${br.quotes.map((q, i) => {
@@ -1796,7 +1797,8 @@ document.addEventListener('selectionchange', () => {
   // Below the selection, or above it if that would cover the listening bar and bottom menu.
   const limit = innerHeight - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navh')) || 0) - 140;
   let top = s2.rect.bottom + 10;
-  if (top > limit) top = Math.max(10, s2.rect.top - 52);
+  if (top > limit) top = s2.rect.top - 52;
+  top = Math.max(10, Math.min(limit, top)); // always on screen
   const left = Math.max(125, Math.min(innerWidth - 125, s2.rect.left + s2.rect.width / 2));
   hlBtn.style.top = top + 'px'; hlBtn.style.left = left + 'px';
   hlBtn.hidden = false;
@@ -1893,18 +1895,121 @@ function listenToBrief(b) {
     const next = Math.max(0, br.chapters.findIndex((_, i) => !(br.read || []).includes(i)));
     return listenChapter(b, saved?.tab === 'chapters' && saved.i < br.chapters.length ? saved.i : next);
   }
+  if (tab === 'plan' && br.plan?.length) return speak([...(br.planStart ? [{ sel: '.ap-start', text: 'Start here. ' + br.planStart }] : []), ...br.plan.map((x) => ({ sel: '.action-plan', text: `${x.text}. ${x.why || ''}` }))], `${b.title} · action plan`, pos(br.plan.length + (br.planStart ? 1 : 0)));
   if (tab === 'ideas') return speak(br.ideas.map((x, i) => ({ sel: `.brief-idea:nth-child(${i + 1})`, text: `${x.title}. ${x.text} ${x.try ? 'Try this: ' + x.try : ''}` })), `${b.title} · key ideas`, pos(br.ideas.length));
   if (tab === 'quotes') return speak(br.quotes.map((q, i) => ({ sel: `.brief-quote:nth-child(${i + 1})`, text: q.text })), `${b.title} · quotes`, pos(br.quotes.length));
   const els = $$('#readable h2, #readable p');
   els.forEach((el, i) => { el.dataset.say = i; });
   speak(els.map((el, i) => ({ sel: `#readable [data-say="${i}"]`, text: el.textContent })), `${b.title} · summary`, pos(els.length));
 }
+// One chapter: in short, then (for in-depth briefs) the argument, the best stories, the real outcome,
+// actions to tick, the idea to keep, and what was left out as filler.
+function chapterCard(b, c, i, read, firstUnread) {
+  const done = b.brief.done || {};
+  const words = [c.summary, ...(c.points || []).map((x) => x.text), ...(c.stories || []).map((x) => x.text), c.outcome].join(' ').split(/\s+/).length;
+  const mins = Math.max(1, Math.round(words / 200));
+  return `
+      <details class="brief-ch ${read.has(i) ? 'read' : ''}" ${i === ui.briefOpenCh || (ui.briefOpenCh == null && i === firstUnread) ? 'open' : ''}>
+        <summary><span class="ch-num">${i + 1}</span><h3>${esc(c.title)}</h3><span class="muted small">${c.page ? `p. ${c.page} · ` : ''}${mins} min</span></summary>
+        ${c.deep ? '<div class="ch-label">In short</div>' : ''}
+        <p class="ch-body">${briefHL(b, c.summary)}</p>
+        ${c.points?.length ? `<div class="ch-label">The argument</div><ol class="ch-points">${c.points.map((x) => `<li><b>${esc(x.title)}</b> ${briefHL(b, x.text)}</li>`).join('')}</ol>` : ''}
+        ${c.stories?.length ? `<div class="ch-label">${c.stories.length === 1 ? 'The story that makes the point' : 'Stories and examples'}</div>${c.stories.map((x) => `<div class="ch-story"><h4>${esc(x.title)}</h4><p>${briefHL(b, x.text)}</p>${x.shows ? `<p class="ch-shows"><b>What it shows:</b> ${briefHL(b, x.shows)}</p>` : ''}</div>`).join('')}` : ''}
+        ${c.outcome ? `<div class="ch-outcome"><b>What you really get</b>${briefHL(b, c.outcome)}</div>` : ''}
+        ${c.actions?.length ? `<div class="ch-label">Do this</div><ul class="checklist">${c.actions.map((x, k) => {
+          const key = `c${i}-${k}`;
+          return `<li><label class="${done[key] ? 'ticked' : ''}"><input type="checkbox" data-tick="${key}" data-id="${b.id}" ${done[key] ? 'checked' : ''}> <span>${esc(x)}</span></label></li>`;
+        }).join('')}</ul>` : ''}
+        ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${briefHL(b, c.keep)}</div>` : ''}
+        ${c.leftOut ? `<p class="ch-left muted small">Left out as filler: ${esc(c.leftOut)}</p>` : ''}
+        <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
+      </details>`;
+}
+
+// The whole book as one checklist: start here, today, this week, habits.
+function actionPlan(b) {
+  const br = b.brief, done = br.done || {};
+  const groups = [['today', 'Today'], ['week', 'This week'], ['habit', 'Make it a habit']];
+  const n = br.plan.filter((_, k) => done['p' + k]).length;
+  const row = (x, k) => `<li><label class="${done['p' + k] ? 'ticked' : ''}"><input type="checkbox" data-tick="p${k}" data-id="${b.id}" ${done['p' + k] ? 'checked' : ''}>
+      <span>${esc(x.text)}${x.why ? `<small>${esc(x.why)}</small>` : ''}</span></label>
+      ${x.chapter && br.chapters[x.chapter - 1] ? `<button class="link-btn small" data-action="brief-goto-ch" data-ch="${x.chapter - 1}">Ch. ${x.chapter}</button>` : ''}</li>`;
+  return `<div class="action-plan" id="readable">
+    <div class="ap-head"><div class="progress brief-bar"><span style="width:${(n / br.plan.length) * 100}%"></span></div><span class="muted small">${n} of ${br.plan.length} done</span></div>
+    ${br.planStart ? `<div class="ap-start"><b>Start here</b>${esc(br.planStart)}</div>` : ''}
+    ${groups.map(([w, label]) => {
+      const items = br.plan.map((x, k) => [x, k]).filter(([x]) => x.when === w);
+      return items.length ? `<h3 class="ap-group">${label}</h3><ul class="checklist">${items.map(([x, k]) => row(x, k)).join('')}</ul>` : '';
+    }).join('')}
+    <p class="muted small">Ticks are saved with the brief and sync to your other devices.</p>
+  </div>`;
+}
+
+// Briefs made before chapters went in depth can be deepened: from the text kept on this device, or by
+// choosing the book file again.
+const deepJob = { bookId: '', stage: '', err: '', wait: 0, progress: '' };
+// Whether the book's text is kept on this device (looked up once, so a tap can open the file picker directly).
+const textKnown = {};
+function hasBookText(id) {
+  if (id in textKnown) return textKnown[id];
+  textKnown[id] = undefined;
+  (async () => { Briefs ||= await import('./briefs.js'); textKnown[id] = !!(await Briefs.loadBookText(id)); render(); })();
+  return undefined;
+}
+function deepenCard(b) {
+  const j = deepJob.bookId === b.id ? deepJob : null;
+  if (j?.stage && j.stage !== 'error') {
+    return `<section class="deepen-card" aria-live="polite"><b>Making the chapters deeper…</b>
+      <p class="muted small">${j.wait ? `Waiting ${j.wait}s for Google's free per-minute limit…` : j.stage === 'plan' ? 'Building your action plan…' : j.stage === 'read' ? 'Reading the book file…' : `Writing the chapters in depth${j.progress ? ` · ${j.progress} done` : ''}…`} Keep the app open.</p>
+      <div class="progress brief-bar"><span style="width:${j.stage === 'plan' ? 90 : j.stage === 'read' ? 5 : 15 + (parseInt(j.progress) / (parseInt((j.progress || '').split(' of ')[1]) || 1)) * 70 || 15}%"></span></div></section>`;
+  }
+  return `<section class="deepen-card">
+    <b>Make the chapters deeper</b>
+    <p class="muted small">This brief was made before chapters went in depth. Get each chapter's argument step by step, its best stories retold properly, what you really get from it, actions to tick off, and an action plan for the whole book. Your summary, marks and progress stay.</p>
+    ${j?.err ? `<p class="sync-err small">${esc(j.err)}</p>` : ''}
+    ${!hasAI() ? '<a class="btn" href="#/settings">Add your Gemini key first</a>'
+      : hasBookText(b.id) === true ? `<button class="btn primary" data-action="brief-deepen" data-id="${b.id}">Make the chapters deeper</button>`
+      : hasBookText(b.id) === false ? `<label class="btn primary">Choose the book file<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-deepen-file="${b.id}" hidden></label><span class="muted small deepen-note">The same PDF or EPUB you made the brief from. It's read on this device.</span>`
+      : '<span class="muted small">Checking this device…</span>'}
+  </section>`;
+}
+async function runDeepen(b, book) {
+  Object.assign(deepJob, { bookId: b.id, stage: 'chapters', err: '', wait: 0, progress: '' }); render();
+  const here = () => location.hash === '#/brief/' + b.id;
+  try {
+    const res = await Briefs.deepenBrief(book, { title: b.title, author: b.author }, ({ stage, seconds, done, total }) => {
+      if (stage === 'wait') deepJob.wait = seconds; else { deepJob.stage = stage; deepJob.wait = 0; }
+      if (total) deepJob.progress = `${done} of ${total}`;
+      if (here()) render();
+    });
+    if (!res.chapters.length) throw new Error('The AI didn’t return the chapters. Try again.');
+    const old = b.brief.chapters.length;
+    b.brief.chapters = res.chapters;
+    b.brief.plan = res.plan; b.brief.planStart = res.planStart;
+    if (res.chapters.length !== old) b.brief.read = (b.brief.read || []).filter((i) => i < res.chapters.length);
+    b.brief.v = 2;
+    Briefs.saveBookText(b.id, book); textKnown[b.id] = true;
+    Object.assign(deepJob, { bookId: '', stage: '' });
+    save();
+    toast('Chapters are now in depth, with an action plan');
+  } catch (e) {
+    Object.assign(deepJob, { stage: 'error', err: /JSON|token|Unexpected/i.test(e.message || '') ? 'The AI’s answer came back garbled. Please try again in a minute.' : e.message || 'Something went wrong. Try again.' });
+    render();
+  }
+}
+
 function listenChapter(b, i) {
   const c = b.brief.chapters[i]; if (!c) return;
   ui.briefOpenCh = i;
   if ((ui.briefTab || 'summary') !== 'chapters') { ui.briefTab = 'chapters'; render(); }
   const d = $$('.brief-ch')[i]; if (d) d.open = true;
-  speak([{ sel: `.brief-ch:nth-child(${i + 1})`, text: `Chapter ${i + 1}. ${c.title}. ${c.summary} ${c.keep ? 'One idea to keep: ' + c.keep : ''}` }], `Chapter ${i + 1} · ${c.title}`);
+  const said = [`Chapter ${i + 1}. ${c.title}.`, c.summary,
+    ...(c.points || []).map((x) => `${x.title}. ${x.text}`),
+    ...(c.stories || []).map((x) => `${x.title}. ${x.text} ${x.shows ? 'What it shows: ' + x.shows : ''}`),
+    c.outcome ? `What you really get: ${c.outcome}` : '',
+    c.actions?.length ? `Things to do: ${c.actions.join('. ')}` : '',
+    c.keep ? `One idea to keep: ${c.keep}` : ''].filter(Boolean);
+  speak(said.map((text) => ({ sel: `.brief-ch:nth-child(${i + 1})`, text })), `Chapter ${i + 1} · ${c.title}`);
   setListen(b.id, { tab: 'chapters', i, total: b.brief.chapters.length });
 }
 
@@ -3244,10 +3349,18 @@ document.addEventListener('click', async (e) => {
       else toast('Saved to your notebook');
       break;
     }
+    case 'brief-deepen': {
+      const bk = getBook(id); if (!bk) break;
+      Briefs ||= await import('./briefs.js');
+      const kept = await Briefs.loadBookText(bk.id);
+      if (kept) runDeepen(bk, kept); else { textKnown[bk.id] = false; render(); }
+      break;
+    }
+    case 'brief-goto-ch': { ui.briefTab = 'chapters'; ui.briefOpenCh = Number(el.dataset.ch); render(); $$('.brief-ch')[ui.briefOpenCh]?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break; }
     case 'brief-delete': {
       const b = getBook(id);
       if (!b || !confirm(`Delete the brief of “${b.title}”? The book stays in your library.`)) break;
-      stopSpeaking(); delete b.brief; setListen(b.id, null); save(); location.hash = '#/briefs'; toast('Brief deleted');
+      stopSpeaking(); delete b.brief; setListen(b.id, null); Briefs?.forgetBookText(b.id); save(); location.hash = '#/briefs'; toast('Brief deleted');
       break;
     }
     case 'cloze-from': {
@@ -3348,6 +3461,27 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.scanFile !== undefined && el.files?.[0]) { runScan(el.files[0]); el.value = ''; return; }
   if (el.dataset.briefFile !== undefined && el.files?.[0]) { startBriefFile(el.files[0]); el.value = ''; return; }
+  if (el.dataset.tick) {
+    const bk = getBook(el.dataset.id); if (!bk?.brief) return;
+    bk.brief.done = { ...(bk.brief.done || {}) };
+    if (el.checked) bk.brief.done[el.dataset.tick] = today(); else delete bk.brief.done[el.dataset.tick];
+    save({ quiet: true });
+    el.closest('label')?.classList.toggle('ticked', el.checked);
+    const tabBtn = $('[data-action=brief-tab][data-tab=plan]');
+    const nDone = (bk.brief.plan || []).filter((_, k) => bk.brief.done['p' + k]).length;
+    if (tabBtn && bk.brief.plan?.length) tabBtn.textContent = `Action plan ${nDone}/${bk.brief.plan.length}`;
+    const head = $('.ap-head');
+    if (head) { $('.muted', head).textContent = `${nDone} of ${bk.brief.plan.length} done`; $('.brief-bar span', head).style.width = (nDone / bk.brief.plan.length) * 100 + '%'; }
+    if (el.checked && /^p/.test(el.dataset.tick)) { const all = bk.brief.plan.every((_, k) => bk.brief.done['p' + k]); toast(all ? 'Every action done. That’s the book, lived' : 'Done ✓'); }
+    return;
+  }
+  if (el.dataset.deepenFile && el.files?.[0]) {
+    const bk = getBook(el.dataset.deepenFile), file = el.files[0]; el.value = '';
+    Object.assign(deepJob, { bookId: bk.id, stage: 'read', err: '' }); render();
+    try { Briefs ||= await import('./briefs.js'); runDeepen(bk, await Briefs.readBook(file)); }
+    catch (e) { Object.assign(deepJob, { stage: 'error', err: e.message }); render(); }
+    return;
+  }
   if (el.dataset.coverUpload) {
     const f = el.files?.[0];
     if (f) useUploadedCover(getBook(el.dataset.coverUpload), f).then(() => { closeModal(); toast('Cover saved'); }).catch(() => toast('Couldn’t read that image'));

@@ -55,6 +55,9 @@ async function call(model, prompt, key, opts = {}) {
     }),
   });
   const data = await res.json().catch(() => ({}));
+  if (!res.ok && res.status === 400 && opts.maxTokens && /max.?output.?tokens/i.test(data.error?.message || '')) {
+    return call(model, prompt, key, { ...opts, maxTokens: 0 }); // an older model with a lower limit
+  }
   if (!res.ok) {
     const err = new Error(data.error?.message || `Gemini error ${res.status}`);
     err.status = res.status;
