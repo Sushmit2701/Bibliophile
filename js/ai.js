@@ -51,7 +51,7 @@ async function call(model, prompt, key, opts = {}) {
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: opts.temperature ?? 0.7, ...(opts.json ? { responseMimeType: 'application/json' } : {}), ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}) },
+      generationConfig: { temperature: opts.temperature ?? 0.7, ...(opts.json ? { responseMimeType: 'application/json' } : {}), ...(opts.schema ? { responseSchema: opts.schema } : {}), ...(opts.maxTokens ? { maxOutputTokens: opts.maxTokens } : {}) },
     }),
   });
   const data = await res.json().catch(() => ({}));

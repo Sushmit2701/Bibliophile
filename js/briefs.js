@@ -181,11 +181,80 @@ function bookForPrompt(book) {
 }
 
 function parseJSON(text) {
-  const t = String(text).replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
+  const t = String(text).replace(/^﻿/, '').replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
   try { return JSON.parse(t); } catch { /* fall through */ }
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
   if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
-  throw new Error('The AI’s answer was cut off. Try again; it usually works the second time.');
+  throw new Error('not json');
+}
+
+// Pull every complete {...} object out of a list in a damaged answer, e.g. "chapters": [ {...}, {...}, garbage
+function salvage(text, key) {
+  const t = String(text);
+  let i = t.indexOf(`"${key}"`);
+  if (i < 0) return [];
+  i = t.indexOf('[', i);
+  if (i < 0) return [];
+  const found = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let k = i + 1; k < t.length; k++) {
+    const ch = t[k];
+    if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = k; depth++; }
+    else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) { try { found.push(JSON.parse(t.slice(start, k + 1))); } catch { /* skip a broken one */ } start = -1; }
+    } else if (ch === ']' && depth === 0) break;
+  }
+  return found;
+}
+
+// Ask for JSON in a fixed shape. If the answer comes back garbled (it occasionally does on long answers),
+// try once more, a little more carefully; then keep whatever complete parts there are.
+async function askJSON(prompt, opts, listKey) {
+  const raws = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const raw = await ask(prompt, undefined, { ...opts, json: true, temperature: attempt ? 0.2 : opts.temperature });
+    raws.push(raw);
+    try { return parseJSON(raw); } catch { /* try again */ }
+  }
+  if (listKey) {
+    for (const raw of raws) { const part = salvage(raw, listKey); if (part.length) return { [listKey]: part, partial: true }; }
+  }
+  throw new Error('The AI’s answer came back garbled twice. This happens now and then; please try again in a minute.');
+}
+
+// Gemini keeps to these shapes exactly, which avoids most garbled answers.
+const S = (type, extra = {}) => ({ type, ...extra });
+const CHAPTER_SCHEMA = (withPage) => S('OBJECT', {
+  properties: { chapters: S('ARRAY', { items: S('OBJECT', {
+    properties: { title: S('STRING'), summary: S('STRING'), keep: S('STRING'), ...(withPage ? { page: S('INTEGER') } : {}) },
+    required: ['title', 'summary', 'keep'],
+  }) }) },
+  required: ['chapters'],
+});
+const SUMMARY_SCHEMA = S('OBJECT', {
+  properties: {
+    title: S('STRING'), author: S('STRING'), forWhom: S('STRING'),
+    summary: S('ARRAY', { items: S('OBJECT', { properties: { heading: S('STRING'), paragraphs: S('ARRAY', { items: S('STRING') }) }, required: ['heading', 'paragraphs'] }) }),
+    ideas: S('ARRAY', { items: S('OBJECT', { properties: { title: S('STRING'), idea: S('STRING'), try: S('STRING') }, required: ['title', 'idea', 'try'] }) }),
+    quotes: S('ARRAY', { items: S('STRING') }),
+  },
+  required: ['summary', 'ideas', 'quotes'],
+});
+
+// Chapter cards are made a few chapters at a time, sending only those chapters' text.
+function chapterBatches(book) {
+  const real = book.chapters.filter((c) => !c.front && !c.whole);
+  const batches = [];
+  let cur = [], chars = 0;
+  real.forEach((c, i) => {
+    if (cur.length && (cur.length >= 6 || chars + c.text.length > 300_000)) { batches.push(cur); cur = []; chars = 0; }
+    cur.push({ ...c, n: i + 1 }); chars += c.text.length;
+  });
+  if (cur.length) batches.push(cur);
+  return batches;
 }
 
 export async function makeBrief(book, { title, author }, onStep = () => {}) {
@@ -193,28 +262,53 @@ export async function makeBrief(book, { title, author }, onStep = () => {}) {
   const about = `the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''}`;
   const style = 'Write in clear, warm, plain British English for a smart reader who finds non-fiction hard going. No jargon unless you explain it. Never invent facts, studies or examples that are not in the book.';
   const onWait = (s) => onStep({ stage: 'wait', seconds: s });
-
-  // 1. Chapter cards
-  onStep({ stage: 'chapters' });
-  const known = book.chapters.filter((c) => !c.front && !c.whole).map((c, i) => `${i + 1}. ${c.title || '(untitled)'}`);
-  const chPrompt = `You are summarising ${about} for a reading app. ${style}
-
-${known.length ? `The book's chapters are marked below with "=== Chapter N ===". Write exactly one card for each of these ${known.length} chapters, in order:\n${known.join('\n')}` : 'The book is not divided for you. Find its own chapters (or parts, if it has no chapters) from the text, in order. Page markers look like ⟦p. 12⟧.'}
-
-For each chapter return:
+  const cardSpec = (withPage) => `For each chapter return:
 - "title": the chapter's title (short; no "Chapter 3:" prefix)
 - "summary": 90 to 140 words on what the chapter argues and why it matters
 - "keep": one sentence, the single idea worth remembering from it
-${known.length ? '' : '- "page": the page number where it starts, from the page markers\n'}
-Skip front and back matter (contents, acknowledgements, notes, index). Return JSON only: {"chapters":[{"title":"","summary":"","keep":""${known.length ? '' : ',"page":0'}}]}
+${withPage ? '- "page": the page number where it starts, from the page markers\n' : ''}`;
+
+  // 1. Chapter cards
+  onStep({ stage: 'chapters' });
+  const chapters = [];
+  const batches = chapterBatches(book);
+  if (batches.length) {
+    for (const batch of batches) {
+      const part = batch.map((c) => `\n\n=== Chapter ${c.n}${c.title ? ': ' + c.title : ''} ===\n${c.text}`).join('').slice(0, MAX_CHARS);
+      const prompt = `You are summarising ${about} for a reading app. ${style}
+
+Below are chapters ${batch[0].n} to ${batch[batch.length - 1].n} of the book. Write exactly one card for each of these ${batch.length} chapters, in order:
+${batch.map((c) => `${c.n}. ${c.title || '(untitled)'}`).join('\n')}
+
+${cardSpec(false)}
+Return JSON only: {"chapters":[{"title":"","summary":"","keep":""}]}
+
+CHAPTERS:
+${part}`;
+      const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 8000, onWait, schema: CHAPTER_SCHEMA(false) }, 'chapters');
+      const cards = (out.chapters || []).filter((c) => c && c.summary);
+      batch.forEach((c, k) => {
+        const card = cards[k];
+        chapters.push(card
+          ? { title: String(card.title || c.title || `Part ${c.n}`), summary: String(card.summary).trim(), keep: String(card.keep || '').trim(), page: c.page || null }
+          : { title: c.title || `Part ${c.n}`, summary: 'This chapter’s card couldn’t be written this time. Make the brief again to try once more.', keep: '', page: c.page || null, missing: true });
+      });
+    }
+  } else {
+    // No chapters found in the file: Gemini finds them in the text.
+    const prompt = `You are summarising ${about} for a reading app. ${style}
+
+The book is not divided for you. Find its own chapters (or parts, if it has no chapters) from the text, in order. Page markers look like ⟦p. 12⟧.
+
+${cardSpec(!!book.pages)}
+Skip front and back matter (contents, acknowledgements, notes, index). Return JSON only: {"chapters":[{"title":"","summary":"","keep":""${book.pages ? ',"page":0' : ''}}]}
 
 BOOK TEXT:
 ${text}`;
-  const chOut = parseJSON(await ask(chPrompt, undefined, { json: true, temperature: 0.4, maxTokens: 16000, onWait }));
-  const chapters = (chOut.chapters || []).filter((c) => c && c.summary).map((c, i) => ({
-    title: String(c.title || book.chapters[i]?.title || `Part ${i + 1}`).replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || `Part ${i + 1}`,
-    summary: String(c.summary).trim(), keep: String(c.keep || '').trim(), page: Number(c.page) || book.chapters.filter((x) => !x.front)[i]?.page || null,
-  }));
+    const out = await askJSON(prompt, { temperature: 0.4, maxTokens: 16000, onWait, schema: CHAPTER_SCHEMA(!!book.pages) }, 'chapters');
+    (out.chapters || []).filter((c) => c && c.summary).forEach((c, i) => chapters.push({ title: String(c.title || `Part ${i + 1}`), summary: String(c.summary).trim(), keep: String(c.keep || '').trim(), page: Number(c.page) || null }));
+  }
+  for (const c of chapters) c.title = c.title.replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || c.title;
 
   // 2. The 15-minute summary, key ideas and quotes
   onStep({ stage: 'summary' });
@@ -231,7 +325,8 @@ Return JSON only, in this shape:
 
 BOOK TEXT:
 ${text}`;
-  const out = parseJSON(await ask(sumPrompt, undefined, { json: true, temperature: 0.5, maxTokens: 12000, onWait }));
+  const out = await askJSON(sumPrompt, { temperature: 0.5, maxTokens: 12000, onWait, schema: SUMMARY_SCHEMA }, 'summary');
+  out.ideas ||= []; out.quotes ||= [];
 
   // 3. Check every quote against the actual text; keep only the ones that are really in the book.
   onStep({ stage: 'quotes' });

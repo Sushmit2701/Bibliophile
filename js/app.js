@@ -1415,7 +1415,8 @@ async function runBrief(fd) {
     toast(`Your brief of “${b.title}” is ready`);
     if (location.hash === '#/briefs') location.hash = '#/brief/' + b.id; else render();
   } catch (e) {
-    Object.assign(briefJob, { stage: 'error', err: e.message || 'Something went wrong. Try again.' });
+    const raw = e.message || '';
+    Object.assign(briefJob, { stage: 'error', err: /JSON|token|Unexpected/i.test(raw) ? 'The AI’s answer came back garbled. This happens now and then; please try again in a minute.' : raw || 'Something went wrong. Try again.' });
     render();
   }
 }
@@ -2960,7 +2961,10 @@ document.addEventListener('change', async (e) => {
       }
       if (['kindle', 'readwise', 'goodreads', 'json', 'json-replace'].includes(kind)) ensureAll(db.books);
     } catch (err) {
-      alert('Import failed: ' + err.message);
+      const kind = el.dataset.import;
+      alert(/^json/.test(kind) && /JSON|token|Unexpected/i.test(err.message)
+        ? 'That file isn’t a Bibliophile backup. Choose the .json file made by Settings → Download backup.'
+        : 'Import failed: ' + err.message);
     }
     el.value = '';
   }
