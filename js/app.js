@@ -2025,7 +2025,7 @@ function plansOnHome() {
 // The whole book as one checklist: start here, today, this week, habits.
 function actionPlan(b) {
   const br = b.brief, done = br.done || {};
-  const groups = [['today', 'Today'], ['week', 'This week'], ['habit', 'Make it a habit']];
+  const groups = [['today', 'Do once: today'], ['week', 'Do once: this week'], ['habit', 'Habits to keep']];
   const n = br.plan.filter((_, k) => done['p' + k]).length;
   const row = (x, k) => `<li><label class="${done['p' + k] ? 'ticked' : ''}"><input type="checkbox" data-tick="p${k}" data-id="${b.id}" ${done['p' + k] ? 'checked' : ''}>
       <span>${esc(x.text)}${x.why ? `<small>${esc(x.why)}</small>` : ''}</span></label>
@@ -2033,14 +2033,18 @@ function actionPlan(b) {
   const ch = br.challenge && !br.challenge.ended ? br.challenge : null;
   const habitIdx = br.plan.map((x, k) => [x, k]).filter(([x]) => x.when === 'habit').map(([, k]) => k);
   const starter = habitIdx.length ? habitIdx : br.plan.map((_, k) => k).slice(0, 4);
-  const planBox = ch ? `<div class="plan-box"><h3 class="ap-group">Your 30-day plan</h3>${planCheckin(b)}<button class="link-btn small" data-action="plan-end" data-id="${b.id}">End the plan</button></div>`
+  const picked = habitIdx.slice(0, 5);
+  const order = [...habitIdx, ...br.plan.map((_, k) => k).filter((k) => !habitIdx.includes(k))];
+  const planBox = ch ? `<div class="plan-box"><h3 class="ap-group">Your 30-day plan</h3><p class="muted small plan-explain">Today's habits · tick the ones you did. The boxes start fresh each day.</p>${planCheckin(b)}<button class="link-btn small" data-action="plan-end" data-id="${b.id}">End the plan</button></div>`
     : `<form class="plan-box plan-start" data-form="plan-start"><input type="hidden" name="id" value="${b.id}">
         <h3 class="ap-group">Make it stick: a 30-day plan</h3>
-        <p class="muted small">Choose up to 5 things to do every day for 30 days. You'll tick them off on Home and see your streak.</p>
-        <ul class="checklist">${starter.map((k) => `<li><label><input type="checkbox" name="h" value="${k}" ${habitIdx.includes(k) ? 'checked' : ''}> <span>${esc(br.plan[k].text)}</span></label></li>`).join('')}</ul>
-        <button class="btn primary">Start the 30-day plan</button></form>`;
+        <p class="muted small plan-explain">Pick up to 5 things to <b>repeat every day</b> for 30 days. Each day you'll tick them off on Home, and see your streak. The book's habits are picked for you; tap to change.</p>
+        <div class="pick-chips">${order.map((k) => `<label class="pick-chip ${habitIdx.includes(k) ? '' : 'other'}"><input type="checkbox" name="h" value="${k}" ${picked.includes(k) ? 'checked' : ''}><span class="pc-mark" aria-hidden="true"></span><span>${esc(br.plan[k].text)}</span></label>`).join('')}</div>
+        <div class="row gap wrap center-v"><button class="btn primary">Start the 30-day plan</button><span class="muted small pick-count">${picked.length} of 5 picked</span></div></form>`;
   return `<div class="action-plan">
     ${planBox}
+    <h3 class="ap-group ap-all">All the book's actions</h3>
+    <p class="muted small plan-explain">Tick each one once it's done. It stays ticked.</p>
     <div class="ap-head"><div class="progress brief-bar"><span style="width:${(n / br.plan.length) * 100}%"></span></div><span class="muted small">${n} of ${br.plan.length} done</span></div>
     ${br.planStart ? `<div class="ap-start"><b>Start here</b>${esc(br.planStart)}</div>` : ''}
     ${groups.map(([w, label]) => {
@@ -3587,6 +3591,13 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.scanFile !== undefined && el.files?.[0]) { runScan(el.files[0]); el.value = ''; return; }
   if (el.dataset.briefFile !== undefined && el.files?.[0]) { startBriefFile(el.files[0]); el.value = ''; return; }
+  if (el.name === 'h' && el.closest('.plan-start')) {
+    const form = el.closest('.plan-start');
+    const on = $$('input[name=h]:checked', form);
+    if (on.length > 5) { el.checked = false; toast('Up to 5 habits, so they stay doable. Untick one first'); }
+    $('.pick-count', form).textContent = `${$$('input[name=h]:checked', form).length} of 5 picked`;
+    return;
+  }
   if (el.dataset.habit) {
     const [bid, k] = el.dataset.habit.split('|');
     const bk = getBook(bid), ch = bk?.brief?.challenge; if (!ch) return;

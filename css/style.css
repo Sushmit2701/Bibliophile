@@ -1459,3 +1459,16 @@ body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area
 .plan-grid i.today { box-shadow: inset 0 0 0 2px var(--accent-fill); }
 .plan-grid i.future { background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
 .plan-card.done b { color: var(--accent); }
+
+/* choosing a 30-day plan: chips, not to-do boxes */
+.plan-explain { margin: -.2rem 0 .8rem; }
+.pick-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+.pick-chip { position: relative; display: inline-flex; gap: .5rem; align-items: flex-start; max-width: 100%; padding: .55rem .85rem; border-radius: 14px; background: var(--surface); box-shadow: var(--raise-sm); cursor: pointer; font-size: .9rem; line-height: 1.4; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); margin: 0; }
+.pick-chip input { position: absolute; opacity: 0; pointer-events: none; }
+.pick-chip .pc-mark { flex: none; width: 1.1rem; height: 1.1rem; margin-top: .1rem; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--rule-strong); }
+.pick-chip:has(input:checked) { box-shadow: inset 0 0 0 2px var(--accent-fill); }
+.pick-chip:has(input:checked) .pc-mark { box-shadow: none; background: var(--accent-fill); }
+.pick-chip:has(input:checked) .pc-mark::after { content: "✓"; display: grid; place-items: center; color: var(--accent-ink); font-size: .72rem; font-weight: 700; height: 100%; }
+.pick-chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pick-chip.other:not(:has(input:checked)) { color: var(--text-soft); }
+.ap-all { margin-top: .4rem; }
