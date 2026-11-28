@@ -18,7 +18,15 @@ export async function readBook(file, onStep = () => {}) {
   const book = isPdf ? await readPdf(buf, onStep) : await readEpub(buf, onStep);
   const words = book.chapters.reduce((n, c) => n + c.text.split(/\s+/).length, 0);
   if (words < 2000) throw new Error(isPdf ? 'This PDF has almost no text in it. It may be photos of pages, which Briefs can’t read yet.' : 'This EPUB has almost no text in it.');
-  return { ...book, words, fileName: name, kind: isPdf ? 'pdf' : 'epub' };
+  const isbn = book.isbn || findIsbn(book.chapters.slice(0, 3).map((c) => c.text).join(' ').slice(0, 40000) + ' ' + (book.pages || []).slice(0, 12).join(' '));
+  return { ...book, isbn, words, fileName: name, kind: isPdf ? 'pdf' : 'epub' };
+}
+
+// An ISBN printed on the copyright page (or in the EPUB's details) makes the cover lookup exact.
+function findIsbn(text) {
+  const m = String(text || '').match(/ISBN(?:-1[03])?[:\s]*((?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dX])/i)
+    || String(text || '').match(/\b(97[89](?:[\s-]?\d){10})\b/);
+  return m ? m[1].replace(/[\s-]/g, '') : '';
 }
 
 // PDF: text page by page; chapters from the PDF's own outline when it has one.
@@ -60,8 +68,18 @@ async function readPdf(buf, onStep) {
     // No outline: one block with page markers; Gemini finds the chapters.
     chapters = [{ title: '', page: 1, text: pages.map((t, k) => `⟦p. ${k + 1}⟧ ${t}`).join('\n'), whole: true }];
   }
+  let coverBlob = null;
+  try { // the first page, as a picture: used as the cover if none is found online
+    const page = await doc.getPage(1);
+    const v1 = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: Math.min(3, 700 / v1.width) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width); canvas.height = Math.round(viewport.height);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    coverBlob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.85));
+  } catch { coverBlob = null; }
   doc.destroy();
-  return { title: cleanMeta(info.Title), author: cleanMeta(info.Author), pages, pageCount: pages.length, chapters: dropBackMatter(chapters), structured: starts.length >= 3 };
+  return { title: cleanMeta(info.Title), author: cleanMeta(info.Author), pages, pageCount: pages.length, chapters: dropBackMatter(chapters), structured: starts.length >= 3, coverBlob };
 }
 
 // EPUB: a zip of web pages. Read the reading order (spine) and the table of contents.
@@ -128,7 +146,17 @@ async function readEpub(buf, onStep) {
     else chapters.push({ title, text });
     if (i % 5 === 0) onStep({ stage: 'read', p: i / spine.length });
   }
-  return { title: meta('title'), author: meta('creator'), pages: null, pageCount: null, chapters: dropBackMatter(chapters), structured: chapters.length >= 3 };
+  // The cover image: marked as "cover-image" (EPUB 3), named in <meta name="cover"> (EPUB 2), or an item called cover.
+  let coverBlob = null;
+  try {
+    const coverMetaId = [...opf.getElementsByTagName('*')].find((e) => e.localName === 'meta' && e.getAttribute('name') === 'cover')?.getAttribute('content');
+    const img = Object.values(manifest).find((m) => /\bcover-image\b/.test(m.props))
+      || (coverMetaId && manifest[coverMetaId])
+      || Object.values(manifest).find((m) => /^image\//.test(m.type) && /cover/i.test(m.href));
+    if (img && /^image\//.test(img.type) && zip.has(img.href)) coverBlob = new Blob([await zip.get(img.href)], { type: img.type });
+  } catch { coverBlob = null; }
+  const ids = [...opf.getElementsByTagName('*')].filter((e) => e.localName === 'identifier').map((e) => e.textContent).join(' ');
+  return { title: meta('title'), author: meta('creator'), pages: null, pageCount: null, chapters: dropBackMatter(chapters), structured: chapters.length >= 3, coverBlob, isbn: findIsbn('ISBN ' + ids.replace(/urn:isbn:/gi, '')) || '' };
 }
 
 const BACK = /^(contents|table of contents|copyright|acknowledg|index|about the authors?|also by|dedication|cover|title page|notes|endnotes|bibliography|references|further reading|praise for|permissions|credits|newsletter)/i;

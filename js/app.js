@@ -1404,10 +1404,9 @@ async function runBrief(fd) {
     });
     if (!brief.summary.length || !brief.chapters.length) throw new Error('The AI didn’t return a complete brief. Try again.');
     let b = fd.bookId ? getBook(fd.bookId) : null;
-    if (!b) {
-      b = upsertBook({ title: title || brief.detected.title || 'Untitled', author: author || brief.detected.author || '', status: 'want', pages: briefJob.book.pageCount || 0, tags: [] });
-      ensureCover(b);
-    }
+    if (!b) b = upsertBook({ title: title || brief.detected.title || 'Untitled', author: author || brief.detected.author || '', status: 'want', pages: briefJob.book.pageCount || 0, isbn: briefJob.book.isbn || '', tags: [] });
+    else if (!b.isbn && briefJob.book.isbn) b.isbn = briefJob.book.isbn;
+    coverForBrief(b, briefJob.book.coverBlob);
     b.brief = brief;
     b.updatedAt = new Date().toISOString();
     save();
@@ -1419,6 +1418,23 @@ async function runBrief(fd) {
     Object.assign(briefJob, { stage: 'error', err: /JSON|token|Unexpected/i.test(raw) ? 'The AI’s answer came back garbled. This happens now and then; please try again in a minute.' : raw || 'Something went wrong. Try again.' });
     render();
   }
+}
+
+// Covers for briefs: online first (by ISBN, then title), which also syncs to your other devices;
+// if nothing is found, the cover inside the file (EPUB) or its first page (PDF).
+async function coverForBrief(b, fileCover) {
+  if (hasSavedCover(b.id)) return;
+  try {
+    const r = await ensureCover(b, { force: true });
+    if (r === 'none' && fileCover) { await useUploadedCover(b, fileCover); delete b.coverMissingAt; save({ quiet: true }); }
+  } catch { /* the cloth cover stays; "Choose a cover" is always there */ }
+}
+let briefCoversChecked = false;
+function briefCoverSweep() {
+  if (briefCoversChecked) return;
+  briefCoversChecked = true;
+  const todo = db.books.filter((b) => b.brief && !hasSavedCover(b.id));
+  (async () => { for (const b of todo) { await coverForBrief(b); await new Promise((r) => setTimeout(r, 200)); } })();
 }
 
 function briefJobCard() {
@@ -1449,6 +1465,7 @@ function briefJobCard() {
 }
 
 function viewBriefs() {
+  briefCoverSweep();
   const withBriefs = db.books.filter((b) => b.brief).sort((a, b) => (b.brief.createdAt || '').localeCompare(a.brief.createdAt || ''));
   const busy = briefJob.stage && briefJob.stage !== 'error' && briefJob.stage !== 'confirm';
   return `
@@ -1469,7 +1486,7 @@ function viewBriefs() {
         <div><h3>${esc(b.title)}</h3><div class="muted small">${esc(b.author)}</div>
           <div class="brief-meta"><span>${briefMinutes(br)}-min summary</span><span>${plural(br.chapters.length, 'chapter')}</span><span>listen ≈ ${listenMinutes(br)} min</span></div>
           <div class="progress brief-bar"><span style="width:${(read / br.chapters.length) * 100}%"></span></div>
-          <div class="muted small">${read === br.chapters.length ? 'All chapters read ✓' : `${read} of ${br.chapters.length} chapters read`}</div></div></a>`;
+          <div class="muted small">${read === br.chapters.length ? 'All chapters read ✓' : `${read} of ${br.chapters.length} chapters read`}${hasSavedCover(b.id) ? '' : ` · <button class="link-btn small" data-action="change-cover" data-id="${b.id}">Choose a cover</button>`}</div></div></a>`;
     }).join('')}</div>` : briefJob.stage ? '' : '<p class="empty">Your briefs will appear here.</p>'}`;
 }
 
@@ -1499,7 +1516,7 @@ function viewBrief(id) {
   }).join('')}</div>` : '<p class="empty">None of the suggested quotes could be found word for word in the book, so none are shown.</p>';
   return `
     <a href="#/briefs" class="back">← Briefs</a>
-    <header class="brief-head">${cover(b, 'md')}
+    <header class="brief-head"><div class="brief-cover">${cover(b, 'md')}${hasSavedCover(b.id) ? '' : `<button class="link-btn small" data-action="change-cover" data-id="${b.id}">Choose a cover</button>`}</div>
       <div class="grow"><span class="eyebrow">Brief</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}${br.source?.pages ? ` <span class="muted">· ${br.source.pages} pages</span>` : ''}</p>
         <div class="brief-chips"><span>◷ ${briefMinutes(br)}-min read</span><span>${plural(br.chapters.length, 'chapter')}</span><span>🎧 ≈ ${listenMinutes(br)} min</span></div>
         <div class="row gap wrap brief-start"><button class="btn primary" data-action="brief-listen">▶ Listen to the summary</button>${firstUnread >= 0 ? `<button class="btn" data-action="brief-continue">Continue: chapter ${firstUnread + 1}</button>` : ''}<a class="btn ghost" href="#/book/${b.id}">The book</a></div>

@@ -1322,3 +1322,4 @@ body.route-brief main { padding-bottom: 7rem; }
 @media (prefers-reduced-motion: reduce) { .brief-steps li.now::before { animation: none; } }
 main.enter > .brief-player { animation: none; }   /* the fade-in must not move the fixed listening bar */
 body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area-inset-bottom, 0px)); }   /* above the listening bar */
+.brief-cover { display: grid; gap: .5rem; justify-items: center; }
