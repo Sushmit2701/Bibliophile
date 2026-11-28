@@ -347,6 +347,7 @@ function viewHome() {
       </div>
     </div>
 
+    ${plansOnHome()}
     ${briefOfTheDay()}
 
     ${homePicks()}
@@ -1680,12 +1681,13 @@ function viewBrief(id) {
   const firstUnread = br.chapters.findIndex((_, i) => !read.has(i));
   const done = br.done || {};
   const planDone = (br.plan || []).filter((_, k) => done['p' + k]).length;
-  const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['plan', br.plan?.length ? `Action plan ${planDone}/${br.plan.length}` : 'Action plan'], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`]];
+  const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['plan', br.plan?.length ? `Action plan ${planDone}/${br.plan.length}` : 'Action plan'], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`], ['ask', 'Ask']];
   const shallow = !br.chapters.some((c) => c.deep);
   let body = '';
   if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${briefHL(b, p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
   if (tab === 'chapters') body = `${shallow ? deepenCard(b) : ''}<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
     <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => chapterCard(b, c, i, read, firstUnread)).join('')}</div>`;
+  if (tab === 'ask') body = askTab(b);
   if (tab === 'plan') body = br.plan?.length ? actionPlan(b) : shallow ? deepenCard(b) : '<p class="empty">This book doesn’t recommend anything specific to do. Its ideas are in Key ideas.</p>';
   if (tab === 'ideas') body = `<div class="brief-ideas" id="readable">${br.ideas.map((x, k) => `<div class="brief-idea">${br.ideaRv?.[k]?.tried?.length ? `<span class="tried-pill">✓ Tried${br.ideaRv[k].tried.length > 1 ? ` ${br.ideaRv[k].tried.length}×` : ''} · ${fmtDate(br.ideaRv[k].tried.at(-1))}</span>` : ''}<h3>${esc(x.title)}</h3><p>${briefHL(b, x.text)}</p>${x.try ? `<div class="try"><b>Try this:</b> ${briefHL(b, x.try)}</div>` : ''}</div>`).join('')}</div>`;
   const unsavedQuotes = br.quotes.filter((q) => !db.items.some((it) => it.bookId === b.id && it.text === q.text)).length;
@@ -1705,7 +1707,7 @@ function viewBrief(id) {
       </div>
     </header>
     <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
-    ${tab !== 'quotes' ? '<p class="hl-hint muted small">Select any words to highlight or underline them. Tap a mark to save it to your notebook.</p>' : ''}
+    ${['summary', 'chapters', 'ideas'].includes(tab) ? '<p class="hl-hint muted small">Select any words to highlight or underline them. Tap a mark to save it to your notebook.</p>' : ''}
     ${body}
     <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
     <div class="brief-player" id="brief-player">
@@ -1926,6 +1928,100 @@ function chapterCard(b, c, i, read, firstUnread) {
       </details>`;
 }
 
+// Ask the book: questions answered from the book's own text (kept on this device), with checked quotes.
+const askJob = { bookId: '', busy: false, err: '', wait: 0 };
+function askTab(b) {
+  const br = b.brief, asks = br.asks || [];
+  const busy = askJob.bookId === b.id && askJob.busy;
+  const have = hasBookText(b.id);
+  const first = br.chapters.find((c) => c.title && c.title.length < 50)?.title;
+  const suggestions = ['What’s the single most useful idea, and how do I start?', 'If I only have 10 minutes a day, what should I do?', 'What does the book say I should stop doing?', ...(first ? [`Explain “${first}” with an example`] : [])];
+  const answerHTML = (x) => x.a.split(/\n\n+/).map((para) => `<p>${esc(para)}</p>`).join('');
+  return `<section class="ask">
+    ${!hasAI() ? '<p class="muted">Add your Gemini key in Settings to ask questions.</p>'
+      : have === false ? `<div class="deepen-card"><b>Ask questions about this book</b><p class="muted small">To answer from the book itself, the app needs its text on this device. Choose the same PDF or EPUB you made the brief from (it's read here and kept on this device only).</p><label class="btn primary">Choose the book file<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-askfile="${b.id}" hidden></label></div>`
+      : `<form class="ask-form" data-form="ask-book"><input type="hidden" name="id" value="${b.id}">
+          <textarea name="q" id="ask-q" rows="2" maxlength="500" placeholder="Ask anything about this book…" required ${busy ? 'disabled' : ''}></textarea>
+          <button class="btn primary" ${busy || have !== true ? 'disabled' : ''}>${busy ? 'Reading the book…' : 'Ask'}</button></form>
+        ${busy && askJob.wait ? `<p class="muted small">Waiting ${askJob.wait}s for Google's free per-minute limit…</p>` : ''}
+        ${askJob.bookId === b.id && askJob.err ? `<p class="sync-err small">${esc(askJob.err)}</p>` : ''}
+        ${!asks.length && !busy ? `<div class="ask-ideas">${suggestions.map((q) => `<button class="chip" data-action="ask-suggest" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : ''}`}
+    <p class="muted small ask-note">Answers come only from the book's text, found on this device; the matching passages are sent to Gemini with your key.</p>
+    ${asks.map((x, k) => `<article class="ask-item">
+      <div class="ask-q"><span>${esc(x.q)}</span><button class="icon-btn" data-action="ask-delete" data-id="${b.id}" data-k="${k}" title="Delete">✕</button></div>
+      <div class="ask-a ${x.found === false ? 'not-found' : ''}">${answerHTML(x)}</div>
+      ${x.quotes?.length ? `<div class="ask-quotes">${x.quotes.map((q, qi) => {
+        const saved = db.items.some((it) => it.bookId === b.id && it.text === q.text);
+        return `<blockquote>“${esc(q.text)}”<span class="verified">✓ In the book${q.page ? ` · p. ${q.page}` : q.chapter ? ` · ${esc(q.chapter)}` : ''}</span>${saved ? '<span class="muted small">Saved ✓</span>' : `<button class="link-btn small" data-action="ask-save-quote" data-id="${b.id}" data-k="${k}" data-q="${qi}">Save to notebook</button>`}</blockquote>`;
+      }).join('')}</div>` : ''}
+      <div class="muted small">${fmtDate(x.at)}</div>
+    </article>`).join('')}
+  </section>`;
+}
+async function runAsk(b, q) {
+  Object.assign(askJob, { bookId: b.id, busy: true, err: '', wait: 0 }); render();
+  try {
+    Briefs ||= await import('./briefs.js');
+    const book = await Briefs.loadBookText(b.id);
+    if (!book) { textKnown[b.id] = false; throw new Error('The book’s text isn’t on this device. Choose its file below.'); }
+    const res = await Briefs.askBook(book, b.brief, q, { title: b.title, author: b.author }, (sec) => { askJob.wait = sec; render(); });
+    if (!res.answer) throw new Error('No answer came back. Try asking another way.');
+    b.brief.asks = [{ q, a: res.answer, found: res.found, quotes: res.quotes, at: new Date().toISOString() }, ...(b.brief.asks || [])].slice(0, 60);
+    Object.assign(askJob, { busy: false, wait: 0 });
+    save();
+  } catch (e) {
+    Object.assign(askJob, { busy: false, wait: 0, err: /JSON|token|Unexpected/i.test(e.message || '') ? 'The answer came back garbled. Please try again.' : e.message });
+    render();
+  }
+}
+
+// 30-day plan: the action plan's habits as a daily check-in, on the brief and on Home.
+const PLAN_DAYS = 30;
+const planDay = (ch) => 1 - daysUntil(ch.start); // day 1 is the start date
+function planStats(ch) {
+  const n = ch.habits.length, days = Math.min(PLAN_DAYS, planDay(ch));
+  let full = 0, streak = 0;
+  for (let d = 0; d < days; d++) { if ((ch.checks?.[addDays(ch.start, d)] || []).length >= n) full++; }
+  for (let d = days - 1; d >= 0; d--) {
+    const got = (ch.checks?.[addDays(ch.start, d)] || []).length;
+    if (got) streak++; else if (d !== days - 1) break; // today not done yet doesn't break it
+  }
+  return { full, streak, days };
+}
+function planGrid(ch) {
+  const n = ch.habits.length, day = planDay(ch);
+  return `<div class="plan-grid" aria-label="Days of the plan">${Array.from({ length: PLAN_DAYS }, (_, d) => {
+    const got = (ch.checks?.[addDays(ch.start, d)] || []).length;
+    const cls = d + 1 > day ? 'future' : got >= n ? 'full' : got ? 'part' : d + 1 === day ? 'today' : 'missed';
+    return `<i class="${cls}" title="Day ${d + 1}"></i>`;
+  }).join('')}</div>`;
+}
+function planCheckin(b, compact = false) {
+  const br = b.brief, ch = br.challenge, day = planDay(ch);
+  const todays = ch.checks?.[today()] || [];
+  const st = planStats(ch);
+  if (day > PLAN_DAYS) {
+    return `<div class="plan-card done">${compact ? `<a class="plan-cover" href="#/brief/${b.id}">${cover(b, 'sm')}</a>` : ''}<div>
+      <b>30 days done${compact ? ` · ${esc(b.title)}` : ''}</b>
+      <p class="muted small">You kept every habit on ${plural(st.full, 'day')} of ${PLAN_DAYS}.</p>${planGrid(ch)}
+      <div class="row gap wrap"><button class="btn sm primary" data-action="plan-again" data-id="${b.id}">Another 30 days</button><button class="btn sm ghost" data-action="plan-end" data-id="${b.id}">Finish the plan</button></div></div></div>`;
+  }
+  return `<div class="plan-card">${compact ? `<a class="plan-cover" href="#/brief/${b.id}">${cover(b, 'sm')}</a>` : ''}<div class="grow">
+    <div class="plan-top"><b>Day ${day} of ${PLAN_DAYS}${compact ? ` · ${esc(b.title)}` : ''}</b><span class="muted small">${st.streak ? `${plural(st.streak, 'day')} in a row` : 'Start your streak today'}</span></div>
+    <ul class="checklist">${ch.habits.map((k) => {
+      const x = br.plan[k]; if (!x) return '';
+      const on = todays.includes(k);
+      return `<li><label class="${on ? 'ticked' : ''}"><input type="checkbox" data-habit="${b.id}|${k}" ${on ? 'checked' : ''}> <span>${esc(x.text)}</span></label></li>`;
+    }).join('')}</ul>
+    ${planGrid(ch)}
+  </div></div>`;
+}
+function plansOnHome() {
+  const active = db.books.filter((b) => b.brief?.challenge && !b.brief.challenge.ended && planDay(b.brief.challenge) >= 1);
+  if (!active.length) return '';
+  return `<section class="section plans-home"><div class="section-head"><h2>Your ${active.length > 1 ? '30-day plans' : '30-day plan'}</h2><span class="muted small">today’s check-in</span></div>${active.map((b) => planCheckin(b, true)).join('')}</section>`;
+}
+
 // The whole book as one checklist: start here, today, this week, habits.
 function actionPlan(b) {
   const br = b.brief, done = br.done || {};
@@ -1934,7 +2030,17 @@ function actionPlan(b) {
   const row = (x, k) => `<li><label class="${done['p' + k] ? 'ticked' : ''}"><input type="checkbox" data-tick="p${k}" data-id="${b.id}" ${done['p' + k] ? 'checked' : ''}>
       <span>${esc(x.text)}${x.why ? `<small>${esc(x.why)}</small>` : ''}</span></label>
       ${x.chapter && br.chapters[x.chapter - 1] ? `<button class="link-btn small" data-action="brief-goto-ch" data-ch="${x.chapter - 1}">Ch. ${x.chapter}</button>` : ''}</li>`;
-  return `<div class="action-plan" id="readable">
+  const ch = br.challenge && !br.challenge.ended ? br.challenge : null;
+  const habitIdx = br.plan.map((x, k) => [x, k]).filter(([x]) => x.when === 'habit').map(([, k]) => k);
+  const starter = habitIdx.length ? habitIdx : br.plan.map((_, k) => k).slice(0, 4);
+  const planBox = ch ? `<div class="plan-box"><h3 class="ap-group">Your 30-day plan</h3>${planCheckin(b)}<button class="link-btn small" data-action="plan-end" data-id="${b.id}">End the plan</button></div>`
+    : `<form class="plan-box plan-start" data-form="plan-start"><input type="hidden" name="id" value="${b.id}">
+        <h3 class="ap-group">Make it stick: a 30-day plan</h3>
+        <p class="muted small">Choose up to 5 things to do every day for 30 days. You'll tick them off on Home and see your streak.</p>
+        <ul class="checklist">${starter.map((k) => `<li><label><input type="checkbox" name="h" value="${k}" ${habitIdx.includes(k) ? 'checked' : ''}> <span>${esc(br.plan[k].text)}</span></label></li>`).join('')}</ul>
+        <button class="btn primary">Start the 30-day plan</button></form>`;
+  return `<div class="action-plan">
+    ${planBox}
     <div class="ap-head"><div class="progress brief-bar"><span style="width:${(n / br.plan.length) * 100}%"></span></div><span class="muted small">${n} of ${br.plan.length} done</span></div>
     ${br.planStart ? `<div class="ap-start"><b>Start here</b>${esc(br.planStart)}</div>` : ''}
     ${groups.map(([w, label]) => {
@@ -3356,6 +3462,26 @@ document.addEventListener('click', async (e) => {
       if (kept) runDeepen(bk, kept); else { textKnown[bk.id] = false; render(); }
       break;
     }
+    case 'ask-suggest': { const f = $('#ask-q'); if (f) { f.value = el.dataset.q; f.focus(); } break; }
+    case 'ask-delete': { const bk = getBook(id); bk.brief.asks.splice(Number(el.dataset.k), 1); save(); break; }
+    case 'ask-save-quote': {
+      const bk = getBook(id), q = bk?.brief?.asks?.[Number(el.dataset.k)]?.quotes?.[Number(el.dataset.q)]; if (!q) break;
+      upsertItem({ kind: 'quote', text: q.text, bookId: bk.id, page: q.page ? String(q.page) : '', chapter: q.chapter || '', tags: [] });
+      toast('Saved to your notebook');
+      break;
+    }
+    case 'plan-end': {
+      const bk = getBook(id); if (!bk?.brief?.challenge) break;
+      if (planDay(bk.brief.challenge) <= PLAN_DAYS && !confirm('End this 30-day plan? Your ticks so far are kept.')) break;
+      bk.brief.challenge.ended = today(); save(); toast('Plan ended');
+      break;
+    }
+    case 'plan-again': {
+      const bk = getBook(id), old = bk.brief.challenge;
+      bk.brief.challenge = { start: today(), habits: old.habits, checks: {}, past: [...(old.past || []), { start: old.start, checks: old.checks }] };
+      save(); toast('Day 1 of another 30');
+      break;
+    }
     case 'brief-goto-ch': { ui.briefTab = 'chapters'; ui.briefOpenCh = Number(el.dataset.ch); render(); $$('.brief-ch')[ui.briefOpenCh]?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break; }
     case 'brief-delete': {
       const b = getBook(id);
@@ -3461,6 +3587,25 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.scanFile !== undefined && el.files?.[0]) { runScan(el.files[0]); el.value = ''; return; }
   if (el.dataset.briefFile !== undefined && el.files?.[0]) { startBriefFile(el.files[0]); el.value = ''; return; }
+  if (el.dataset.habit) {
+    const [bid, k] = el.dataset.habit.split('|');
+    const bk = getBook(bid), ch = bk?.brief?.challenge; if (!ch) return;
+    const set = new Set(ch.checks?.[today()] || []);
+    if (el.checked) set.add(Number(k)); else set.delete(Number(k));
+    ch.checks = { ...(ch.checks || {}), [today()]: [...set] };
+    save({ quiet: true });
+    el.closest('label')?.classList.toggle('ticked', el.checked);
+    if (el.checked && set.size >= ch.habits.length) toast(`Day ${planDay(ch)} done ✓`);
+    // refresh the little calendar without redrawing the page
+    $$(`[data-habit^="${bid}|"]`).forEach((x) => { const grid = x.closest('.plan-card')?.querySelector('.plan-grid'); if (grid) grid.outerHTML = planGrid(ch); });
+    return;
+  }
+  if (el.dataset.askfile && el.files?.[0]) {
+    const bk = getBook(el.dataset.askfile), file = el.files[0]; el.value = '';
+    try { Briefs ||= await import('./briefs.js'); const book = await Briefs.readBook(file); await Briefs.saveBookText(bk.id, book); textKnown[bk.id] = true; toast('Ready. Ask away'); render(); }
+    catch (e) { toast(e.message); }
+    return;
+  }
   if (el.dataset.tick) {
     const bk = getBook(el.dataset.id); if (!bk?.brief) return;
     bk.brief.done = { ...(bk.brief.done || {}) };
@@ -3605,6 +3750,15 @@ document.addEventListener('submit', (e) => {
     save(); applyTheme(); toast('Settings saved');
   } else if (type === 'cover-url') {
     saveChosenCover(getBook(fd.id), (fd.url || '').trim());
+  } else if (type === 'ask-book') {
+    const q = (fd.q || '').trim(); const bk = getBook(fd.id);
+    if (q && bk) runAsk(bk, q);
+  } else if (type === 'plan-start') {
+    const bk = getBook(fd.id);
+    const habits = new FormData(form).getAll('h').map(Number).slice(0, 5);
+    if (!habits.length) { toast('Choose at least one thing to do each day'); return; }
+    bk.brief.challenge = { start: today(), habits, checks: {} };
+    save(); toast('Day 1. It’s on your Home page too');
   } else if (type === 'brief-start') {
     runBrief(fd);
   } else if (type === 'cloze') {

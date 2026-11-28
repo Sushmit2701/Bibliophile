@@ -482,6 +482,82 @@ export async function forgetBookText(bookId) {
   try { const d = await textDb(); d.transaction('books', 'readwrite').objectStore('books').delete(bookId); } catch {}
 }
 
+// ---------- asking the book a question ----------
+// The book is split into short labelled passages (a page, or part of a chapter). The passages that best match
+// the question are found on this device; only those, with the brief's chapter outline, go to Gemini.
+const STOP = new Set('the a an and or but of to in on at for with from by as is are was were be been it its this that these those what which who whom how why when where does do did about into than then there their they them you your i me my we our us he she his her not no can could would should will just also very more most such only'.split(' '));
+const stem = (w) => w.replace(/(ingly|edly|ing|ed|ies|es|s|ly)$/, '') || w;
+const words = (t) => String(t).toLowerCase().replace(/[’']/g, '').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)).map(stem);
+
+function passages(book) {
+  const out = [];
+  if (book.pages) {
+    book.pages.forEach((t, i) => {
+      for (let k = 0; k < t.length; k += 1800) out.push({ label: `p. ${i + 1}`, page: i + 1, text: t.slice(k, k + 2000) });
+    });
+  } else {
+    book.chapters.forEach((c, ci) => {
+      const label = c.title || `Part ${ci + 1}`;
+      let buf = '';
+      for (const para of c.text.split(/\n\n+/)) {
+        if (buf && buf.length + para.length > 1800) { out.push({ label, chapter: label, text: buf }); buf = ''; }
+        buf += (buf ? '\n\n' : '') + para;
+      }
+      if (buf) out.push({ label, chapter: label, text: buf });
+    });
+  }
+  return out.filter((x) => x.text.trim().length > 80);
+}
+
+function bestPassages(book, question, n = 12) {
+  const all = passages(book);
+  const q = [...new Set(words(question))];
+  if (!q.length) return [];
+  const df = Object.fromEntries(q.map((w) => [w, 0]));
+  const tfs = all.map((x) => {
+    const tf = {};
+    for (const w of words(x.text)) if (w in df) tf[w] = (tf[w] || 0) + 1;
+    for (const w of Object.keys(tf)) df[w]++;
+    return tf;
+  });
+  const N = all.length;
+  const scored = all.map((x, i) => {
+    let sc = 0;
+    for (const w of q) if (tfs[i][w]) sc += (1 + Math.log(tfs[i][w])) * Math.log(1 + N / (df[w] || 1));
+    return { x, i, sc };
+  }).filter((r) => r.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, n);
+  return scored.sort((a, b) => a.i - b.i).map((r) => r.x); // in book order
+}
+
+const ASK_SCHEMA = S('OBJECT', {
+  properties: {
+    answer: S('STRING'), found: S('BOOLEAN'),
+    quotes: S('ARRAY', { items: S('OBJECT', { properties: { text: S('STRING'), label: S('STRING') }, required: ['text'] }) }),
+  },
+  required: ['answer', 'found'],
+});
+
+export async function askBook(book, brief, question, { title, author }, onWait) {
+  const picked = bestPassages(book, question);
+  const outline = (brief.chapters || []).map((c, i) => `${i + 1}. ${c.title}: ${c.summary}`).join('\n');
+  const prompt = `You answer questions about the book "${title || 'Untitled'}"${author ? ` by ${author}` : ''} for its reader. ${STYLE}
+
+Answer the question using ONLY the passages from the book below (and the chapter outline for orientation). Be specific: give the book's actual advice, reasons and examples. When you use a passage, mention where it is, like (p. 42) or (in "Chapter title"). If the passages don't answer it, say plainly that the book doesn't seem to cover it, set "found" to false, and suggest the nearest thing it does say.
+Write 80 to 250 words, in short paragraphs separated by a blank line.
+Also return up to 3 "quotes": sentences copied EXACTLY, word for word, from the passages that best support the answer, each with its "label".
+
+QUESTION: ${question}
+
+CHAPTER OUTLINE:
+${outline || '(none)'}
+
+PASSAGES:
+${picked.length ? picked.map((x) => `[${x.label}]\n${x.text}`).join('\n\n---\n\n') : '(no passages matched the question\'s words)'}`;
+  const out = await askJSON(prompt, { temperature: 0.3, maxTokens: 3000, onWait, schema: ASK_SCHEMA });
+  const quotes = verifyQuotes((out.quotes || []).map((x) => x?.text || ''), book);
+  return { answer: String(out.answer || '').trim(), found: out.found !== false, quotes, used: picked.length };
+}
+
 // ---------- checking quotes ----------
 const norm = (s) => String(s).toLowerCase()
   .replace(/[‘’‛′]/g, "'").replace(/[“”„″]/g, '"').replace(/[‐‑‒–—―]/g, '-')

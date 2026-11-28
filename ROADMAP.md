@@ -15,10 +15,9 @@ These are now built:
 - **Key ideas in daily review:** a couple of "Did you try it?" nudges a day, plus a ✦ Key ideas review theme.
 - **Today's brief on Home:** the next unread chapter, or an idea to try once every brief is finished.
 - **Chapters in depth and an Action plan:** the argument, the best stories, what you really get, actions to tick off, and what was left out as filler.
+- **Ask the book** and **a 30-day plan** with a daily check-in on Home.
 
 **Still to do from this list**
-- **Ask the book:** ask a question ("what does it say about mornings?") and get an answer from the book's own text, with the page. The text is already kept on the device.
-- **A 30-day plan:** turn the "Make it a habit" actions into a daily check-in on Home, with a streak, and a nudge to review the plan at the end.
 - **Reflection prompts:** one question per chapter ("Where does this show up in your week?"), with the answer saved as your note.
 - **Quiz yourself:** short questions per chapter in daily review, to check the ideas stuck.
 - **One-page cheat sheet:** the key ideas and action plan on a single page, to keep or share.

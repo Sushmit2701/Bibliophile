@@ -22,6 +22,8 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
   - each chapter in depth, written for someone who won't read the book: *in short*, the argument step by step (with the book's evidence and numbers), the best stories and examples retold properly, *what you really get*, *do this* actions to tick off, one idea to keep, and a line on what was left out as filler
   - an **Action plan** for the whole book: *start here*, then *today*, *this week* and *make it a habit*, each linked to its chapter, with ticks saved
   - progress as you mark chapters read
+  - **Ask:** ask the book anything ("what does it say about mornings?"). The passages that match are found on your device, and only those go to Gemini. The answer cites pages, its quotes are checked word for word against the book, and your questions are kept with the brief.
+  - **A 30-day plan:** choose up to five of the action plan's habits. They become a daily check-in on Home, with your streak and a 30-day calendar. At the end, carry on for another 30 days or finish.
   - the key ideas, each with a practical "Try this"
   - the book's best quotes
 - **Checked quotes:** every quote is checked word for word against the book, and any that can't be found are left out. Quotes show their page, or chapter for EPUBs. Save one to your notebook or turn it into a fill-in-the-blank card.

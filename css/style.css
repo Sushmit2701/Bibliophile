@@ -1427,3 +1427,35 @@ body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area
 .deepen-card p { margin: 0; }
 .deepen-card .brief-bar { width: 100%; }
 .deepen-note { margin-top: -.2rem; }
+
+/* ---------- Ask the book ---------- */
+.ask { max-width: 42rem; margin: 0 auto; }
+.ask-form { display: grid; grid-template-columns: 1fr auto; gap: .6rem; align-items: end; }
+.ask-form textarea { resize: vertical; min-height: 3.2rem; }
+.ask-ideas { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+.ask-ideas .chip { text-align: left; white-space: normal; }
+.ask-note { margin: .6rem 0 1.2rem; }
+.ask-item { padding: 1rem 1.2rem; border-radius: 18px; background: var(--surface); box-shadow: var(--raise-sm); margin-bottom: 1rem; display: grid; gap: .5rem; }
+.ask-q { display: flex; justify-content: space-between; gap: .6rem; align-items: flex-start; font-weight: 600; }
+.ask-a { font: 1.05rem/1.62 var(--serif); }
+.ask-a p { margin: 0 0 .7rem; }
+.ask-a.not-found { color: var(--text-soft); font-style: italic; }
+.ask-quotes { display: grid; gap: .5rem; }
+.ask-quotes blockquote { margin: 0; padding: .6rem .9rem; border-radius: 12px; box-shadow: var(--inset); font: italic 1rem/1.5 var(--display); display: grid; gap: .35rem; justify-items: start; }
+@media (max-width: 760px) { .ask-form { grid-template-columns: 1fr; } }
+
+/* ---------- 30-day plan ---------- */
+.plan-box { margin-bottom: 1.6rem; padding: 1rem 1.1rem; border-radius: 18px; box-shadow: var(--inset); }
+.plan-box .ap-group { margin-top: 0; }
+.plan-start .checklist { margin: .6rem 0 .9rem; }
+.plan-card { display: flex; gap: 1rem; align-items: flex-start; padding: 1rem 1.1rem; border-radius: 18px; background: var(--surface); box-shadow: var(--raise-sm); margin-bottom: .8rem; }
+.plan-box .plan-card { box-shadow: none; padding: 0; background: none; }
+.plan-cover .cover { width: 52px; }
+.plan-top { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.plan-grid { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); gap: 4px; margin-top: .8rem; max-width: 22rem; }
+.plan-grid i { aspect-ratio: 1; border-radius: 4px; background: var(--heat-0); }
+.plan-grid i.full { background: var(--accent-fill); }
+.plan-grid i.part { background: var(--heat-2); }
+.plan-grid i.today { box-shadow: inset 0 0 0 2px var(--accent-fill); }
+.plan-grid i.future { background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
+.plan-card.done b { color: var(--accent); }
