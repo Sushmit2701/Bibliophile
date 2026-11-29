@@ -228,10 +228,11 @@ const routes = {
   briefs: viewBriefs,
   brief: viewBrief,
   companion: viewCompanion,
+  companions: viewCompanions,
   club: viewClub,
   join: viewJoin,
 };
-const NAV_ALIAS = { club: 'clubs', join: 'clubs', brief: 'briefs', companion: 'library' };
+const NAV_ALIAS = { club: 'clubs', join: 'clubs', brief: 'briefs', companion: 'companions' };
 const ui = { // transient UI state that survives re-renders
   libStatus: 'all', libSort: db.settings.libSort || 'year', libQuery: '',
   nKind: 'all', nQuery: '', nTag: '', nFav: false, nBook: '',
@@ -567,7 +568,7 @@ function viewLibrary(group) {
   return `
     <header class="page-head">
       <h1>Library</h1>
-      <div class="row gap"><a class="btn" href="#/briefs">✧ Briefs</a><button class="btn primary" data-action="add-book">+ Add book</button></div>
+      <div class="row gap wrap"><a class="btn" href="#/briefs">✧ Briefs</a><a class="btn" href="#/companions">✦ Companion</a><button class="btn primary" data-action="add-book">+ Add book</button></div>
     </header>
     <div class="toolbar">
       <div class="chips">
@@ -2190,6 +2191,38 @@ async function catchUpCompanion(b) {
   }
 }
 
+// All your companions, and novels you're reading that could have one.
+function viewCompanions() {
+  if (!Comp) { import('./companion.js').then((m) => { Comp = m; render(); }); return '<p class="muted">Opening your companions…</p>'; }
+  const withComp = db.books.filter((b) => b.companion?.chapters?.length).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  const active = withComp.filter((b) => readFraction(b) < 1), done = withComp.filter((b) => readFraction(b) >= 1);
+  const candidates = db.books.filter((b) => !b.companion && (b.status === 'reading' || b.status === 'paused'));
+  const card = (b) => {
+    const comp = b.companion, p = readFraction(b), chs = comp.chapters;
+    let cur = chs.findIndex((c) => c.end > p + EPS); if (cur < 0) cur = chs.length - 1;
+    const met = (comp.cast || []).filter((c) => c.at <= p + EPS);
+    const who = comp.on !== false ? met.find((c) => c.id === comp.character) || met[0] : null;
+    const recap = [...(comp.recaps || [])].reverse().find((x) => x.at <= p + EPS);
+    const unit = comp.unit || 'chapter';
+    return `<a class="cmp-tile" href="#/companion/${b.id}">
+      <div class="cmp-bottle mini" style="--fill:${(p * 100).toFixed(1)}%"><div class="cmp-faint">${cover(b)}</div><div class="cmp-full">${cover(b)}</div></div>
+      <div class="cmp-tile-text">
+        <h3>${esc(b.title)}</h3><div class="muted small">${esc(b.author)}</div>
+        <div class="cmp-tile-pct">${Math.round(p * 100)}%<span class="muted small"> · ${p >= 1 ? 'finished' : `${unit === 'part' ? 'part' : 'chapter'} ${cur + 1} of ${chs.length}${b.pages ? ` · ${Math.max(1, Math.round((chs[cur].end - p) * b.pages))} pages to the next update` : ''}`}</span></div>
+        ${recap ? `<p class="cmp-tile-recap">${esc(recap.text.length > 170 ? recap.text.slice(0, 170).replace(/\s+\S*$/, '') + '…' : recap.text)}</p>` : '<p class="muted small">Your first recap arrives when you finish the first ' + unit + '.</p>'}
+      </div>
+      ${who ? `<div class="cmp-tile-face" title="${esc(who.name)}">${Comp.portraitSVG(who, p, { small: true })}</div>` : ''}
+    </a>`;
+  };
+  return `<header class="page-head"><h1>Companion</h1></header>
+    <p class="lede muted briefs-lede">A spoiler-proof companion for the novels you're reading: the book fills with colour as you go, with a character portrait, Previously on…, who's who and the book's colour story.</p>
+    ${active.length ? `<div class="cmp-tiles">${active.map(card).join('')}</div>` : ''}
+    ${candidates.length ? `<section class="section"><div class="section-head"><h2>${active.length ? 'Add a companion' : 'Start with a book you’re reading'}</h2></div>
+      <div class="cmp-cands">${candidates.map((b) => `<a class="cmp-cand" href="#/companion/${b.id}">${cover(b, 'sm')}<span><b>${esc(b.title)}</b><span class="muted small">${esc(b.author)}${b.pages ? ` · ${Math.round(readFraction(b) * 100)}%` : ''}</span></span><span class="btn sm">Set up</span></a>`).join('')}</div></section>` : ''}
+    ${!withComp.length && !candidates.length ? '<p class="empty">Mark a novel as “Reading” in your library, then set up its companion here.</p>' : ''}
+    ${done.length ? `<section class="section"><div class="section-head"><h2>Finished</h2></div><div class="cmp-tiles">${done.map(card).join('')}</div></section>` : ''}`;
+}
+
 function viewCompanion(id) {
   if (!Comp) { import('./companion.js').then((m) => { Comp = m; render(); }); return '<p class="muted">Opening your companion…</p>'; }
   const b = getBook(id);
@@ -2248,10 +2281,10 @@ function viewCompanion(id) {
   const unit = comp.unit || 'chapter';
   const pagesPer = b.pages ? Math.max(5, Math.round(b.pages / chs.length)) : 15;
   return `
-    <a href="#/book/${b.id}" class="back">← ${esc(b.title)}</a>
+    <a href="#/companions" class="back">← Companions</a>
     <section class="cmp-head card">${bottle}
       <div class="grow">
-        <span class="eyebrow">Companion</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}</p>
+        <span class="eyebrow">Companion · <a href="#/book/${b.id}">the book</a></span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}</p>
         <div class="cmp-pct">${pctTxt}${b.pages ? `<small> · page ${b.currentPage || 0} of ${b.pages}</small>` : ''}</div>
         <div class="muted small">${p >= 1 ? 'Finished' : `${unit === 'part' ? 'Part' : 'Episode'} ${cur + 1} of ${chs.length}${unit === 'part' ? '' : `: ${esc(chs[cur].title)}`}${b.pages ? ` · ${Math.max(1, Math.round((chs[cur].end - p) * b.pages))} pages to the next update` : ''}`}</div>
         <div class="cmp-stripe" title="The book's colour story so far">${stripe}</div>
@@ -2286,12 +2319,6 @@ function viewCompanion(id) {
       <p class="cmp-recap">${recap ? esc(recap.text) : finished ? 'Getting to know what you’ve read…' : `Finish the first ${unit} (about ${pagesPer} pages) to unlock the first recap.`}</p>
     </section>
 
-    <section class="card section">
-      <h2>Threads to watch</h2>
-      <p class="cmp-gate">Questions the story has raised so far. Never the answers.</p>
-      ${threads.length ? `<ul class="cmp-threads">${open.map((t) => `<li><span class="q">${esc(t.q)}</span><span class="m">Open since ${esc(chs.find((c) => Math.abs(c.end - t.at) < 1e-6)?.title || 'earlier')}</span></li>`).join('')}${answered.map((t) => `<li class="answered"><span class="q">${esc(t.q)}</span><span class="m">✓ Answered in ${esc(chs.find((c) => Math.abs(c.end - t.answeredAt) < 1e-6)?.title || 'a chapter you’ve read')}</span></li>`).join('')}</ul>`
-        : '<p class="muted">No open questions yet. They’ll appear as the story raises them.</p>'}
-    </section>
 
     ${next && p < 1 ? `<section class="cmp-next"><span class="eyebrow">Next time on…</span><h3>${unit === 'part' ? 'The next part' : esc(next.title)}</h3>${next.opening ? `<p>“${esc(next.opening)}”</p>` : ''}<div class="small">Only its first line, the one you'd read on turning the page.</div></section>` : ''}
 

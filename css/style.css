@@ -1545,3 +1545,27 @@ body.route-brief #toast { bottom: calc(var(--navh, 0px) + 6.5rem + env(safe-area
   .cmp-portrait { width: min(240px, 100%); }
 }
 @media (prefers-reduced-motion: reduce) { .cmp-wave { animation: none; } .cmp-full { transition: none; } }
+
+/* ---------- Companion list ---------- */
+@media (max-width: 760px) { .nav a[data-route="companions"] { display: none; } }   /* on phones: Library → Companion */
+.cmp-tiles { display: grid; gap: 1.1rem; margin-bottom: 1.6rem; }
+.cmp-tile { position: relative; display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 1.1rem; align-items: center; padding: 1rem 1.1rem; border-radius: var(--radius); background: var(--surface); box-shadow: var(--raise); color: var(--text); }
+.cmp-tile:hover { color: var(--text); }
+.cmp-bottle.mini, .cmp-bottle.mini .cover { width: 88px; }
+.cmp-tile-text { min-width: 0; }
+.cmp-tile h3 { margin: 0; font: 500 1.4rem/1.15 var(--display); }
+.cmp-tile-pct { font: 600 1.5rem var(--display); margin-top: .2rem; font-variant-numeric: lining-nums; }
+.cmp-tile-recap { margin: .35rem 0 0; font: .98rem/1.5 var(--serif); color: var(--text-soft); }
+.cmp-tile-face { width: 64px; height: 77px; border-radius: 12px; overflow: hidden; background: var(--surface-2); box-shadow: var(--inset); --ink: var(--text-soft); }
+.cmp-tile-face svg { width: 100%; height: 100%; display: block; }
+.cmp-cands { display: grid; gap: .7rem; }
+.cmp-cand { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .9rem; align-items: center; padding: .7rem .9rem; border-radius: 16px; box-shadow: var(--raise-sm); background: var(--surface); color: var(--text); }
+.cmp-cand:hover { color: var(--text); }
+.cmp-cand > span:nth-child(2) { display: grid; }
+.cmp-head .eyebrow a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 760px) {
+  .cmp-tile { grid-template-columns: 70px minmax(0, 1fr); }
+  .cmp-bottle.mini, .cmp-bottle.mini .cover { width: 70px; }
+  .cmp-tile-face { position: absolute; top: .7rem; right: .7rem; width: 44px; height: 53px; }
+  .cmp-tile-text { padding-right: 2.6rem; }
+}

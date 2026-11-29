@@ -109,8 +109,6 @@ const SCHEMA = S('OBJECT', {
           },
           required: ['name', 'role'],
         }) }),
-        newQuestions: S('ARRAY', { items: S('STRING') }),
-        answered: S('ARRAY', { items: S('INTEGER') }),
       },
       required: ['n', 'mood', 'recap'],
     }) }),
@@ -137,7 +135,6 @@ export async function analyse(book, comp, upto, { title, author }, { onBatch = (
       batch.push(i); chars += texts[i].length;
     }
     const cast = (comp.cast || []).map((c) => `- ${c.name}: ${c.roles?.at(-1)?.text || ''}`).join('\n') || '(none yet)';
-    const open = (comp.threads || []).map((t, i) => [t, i]).filter(([t]) => t.answeredAt == null).map(([t, i]) => `${i}. ${t.q}`).join('\n') || '(none yet)';
     const lastRecap = comp.recaps?.at(-1)?.text || '(the story hasn’t started)';
     const prompt = `You are a reading companion for the novel "${title || 'Untitled'}"${author ? ` by ${author}` : ''}.
 The reader has read ONLY up to the end of the chapters below. You have not read further either. Never use anything you may know about this book from elsewhere (its plot, reputation, adaptations, reviews or later events). Write only from what is in the text so far. Never hint at what might happen next. Plain British English, warm and brief.
@@ -146,17 +143,13 @@ WHAT YOU KNEW BEFORE THESE CHAPTERS
 Story so far: ${lastRecap}
 Characters so far:
 ${cast}
-Open questions so far (numbered):
-${open}
 
 For EACH chapter below, in order, return:
 - "n": its number
 - "mood": one word from the list, for the chapter's overall feeling
 - "recap": the story so far up to the END of this chapter, 60 to 120 words, like a TV "Previously on…" (whole story so far, not just this chapter)
 - "characters": only important characters who are NEW in this chapter, or whose role or relationships changed. Up to 4. For each: "name", "role" (who they are now, one sentence, only what the reader knows), "links" (up to 3 short relationships, e.g. "Isla's father"), and, from the text's descriptions only (otherwise your best plain guess), "skin", "hair", "hairStyle", "clothes", and "details": visual details the text has MENTIONED so far (e.g. {"kind":"scar","label":"Scar on his brow"}). Don't list minor walk-on characters.
-- "newQuestions": 0 to 2 open questions this chapter raises in the reader's mind (mysteries, unexplained choices), phrased as questions, never answering or guessing.
-- "answered": numbers of earlier open questions that this chapter clearly answers (or []).
-Return JSON only: {"chapters":[{"n":1,"mood":"quiet","recap":"","characters":[],"newQuestions":[],"answered":[]}]}
+Return JSON only: {"chapters":[{"n":1,"mood":"quiet","recap":"","characters":[]}]}
 
 CHAPTERS:
 ${batch.map((i) => `=== Chapter ${i + 1}: ${chs[i].title} ===\n${texts[i]}`).join('\n\n')}`;

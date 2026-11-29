@@ -35,10 +35,10 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
 - **Finding it:** Briefs is in the sidebar on computers, and under **Library → Briefs** on phones.
 
 **Companion for novels (spoiler-proof)**
-- **Setting up:** tap **✦ Companion** on any book's page and choose the novel's file (PDF or EPUB without copy protection). It's read on your device, and its chapters are found straight away.
+- **Setting up:** open **Companion** in the sidebar (on phones: **Library → ✦ Companion**), or tap **✦ Companion** on any book's page, and choose the novel's file (PDF or EPUB without copy protection). It's read on your device, and its chapters are found straight away.
 - **The book fills with colour** up to the percentage you've read, using your reading log and timer. It's complete when you finish.
 - **Your companion portrait** (optional, switch it off any time): pick a character you've met. Their portrait, drawn by the app, goes from a faint sketch to full colour as you read. Details such as a scar or a scarf are drawn in once the story has mentioned them.
-- **Previously on…**, **Who's who** and **Threads to watch:** the questions the story has raised, never the answers, marked answered once you've read the answer.
+- **Previously on…** and **Who's who**, from what you've read so far.
 - **Next time on…:** the next chapter's title and first line.
 - **The book's colour story:** each chapter you read adds its mood colour.
 - **Books without chapters, and long chapters:** these are split into sections of about 15 pages at scene or paragraph breaks, so the companion updates every few sittings rather than only at the end. The page shows how many pages until the next update.
