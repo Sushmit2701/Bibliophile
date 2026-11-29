@@ -27,34 +27,68 @@ const firstSentence = (t) => {
   return (m ? m[1] : s.slice(0, 200)).trim();
 };
 
-// The book's chapters, as fractions of the whole text (so they line up with "how far through the book you are").
-export function structure(book) {
-  let parts = book.chapters.filter((c) => !c.front);
-  if (parts.length === 1 && parts[0].whole && book.pages) {
-    // No chapters in the file: twelve equal parts, by pages.
-    const n = Math.min(12, Math.max(4, Math.round(book.pages.length / 20)));
-    const per = Math.ceil(book.pages.length / n);
-    parts = Array.from({ length: n }, (_, i) => ({ title: `Part ${i + 1}`, text: book.pages.slice(i * per, (i + 1) * per).join('\n') })).filter((x) => x.text.trim());
+// The book in sections of roughly 15 pages: its own chapters where they're a sensible length; long chapters
+// (or a book with no chapters at all) split at scene breaks or paragraph breaks. The companion updates after
+// each section you finish, so a book without chapters doesn't wait until the very end.
+const clean = (t) => String(t || '').replace(/⟦p\. \d+⟧/g, ' ');
+const SCENE = /\n\s*(?:\*\s*\*\s*\*|\*{3,}|#\s*#\s*#|~{3,}|•\s*•\s*•|◆|❦)\s*\n/;
+function splitText(text, maxLen) {
+  if (text.length <= maxLen * 1.3) return [text];
+  // pieces at scene breaks first; then paragraphs (or single lines, in PDFs)
+  const scenes = text.split(SCENE);
+  const units = [];
+  for (const sc of scenes) {
+    const paras = sc.split(/\n\s*\n/).length > 3 ? sc.split(/\n\s*\n/) : sc.split(/\n/);
+    paras.forEach((x, i) => units.push({ t: x, scene: i === 0 && units.length > 0 }));
   }
-  const lens = parts.map((c) => c.text.replace(/⟦p\. \d+⟧/g, '').length);
-  const total = lens.reduce((a, b) => a + b, 0) || 1;
-  let at = 0;
-  return parts.map((c, i) => {
-    const start = at / total; at += lens[i];
-    // the opening, skipping a repeated chapter heading
-    const body = c.text.replace(/⟦p\. \d+⟧/g, ' ').replace(new RegExp('^\\s*' + (c.title || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').replace(/^\s*(chapter\s+\w+[:.]?\s*)/i, '');
-    return { title: c.title || `Chapter ${i + 1}`, start, end: at / total, opening: firstSentence(body) };
-  });
+  const out = [];
+  let cur = '';
+  for (const u of units) {
+    // close a section at a scene break once it's reasonably long, or whenever it's full
+    if (cur && ((u.scene && cur.length > maxLen * 0.6) || cur.length + u.t.length > maxLen)) { out.push(cur); cur = ''; }
+    cur += (cur ? '\n\n' : '') + u.t;
+  }
+  if (cur.trim()) {
+    if (out.length && cur.length < maxLen * 0.3) out[out.length - 1] += '\n\n' + cur; else out.push(cur);
+  }
+  return out;
 }
-export const chapterTexts = (book) => {
-  let parts = book.chapters.filter((c) => !c.front);
-  if (parts.length === 1 && parts[0].whole && book.pages) {
-    const n = Math.min(12, Math.max(4, Math.round(book.pages.length / 20)));
-    const per = Math.ceil(book.pages.length / n);
-    parts = Array.from({ length: n }, (_, i) => ({ text: book.pages.slice(i * per, (i + 1) * per).join('\n') })).filter((x) => x.text.trim());
-  }
-  return parts.map((c) => c.text.replace(/⟦p\. \d+⟧/g, ' '));
-};
+
+export function sections(book) {
+  let parts = book.chapters.filter((c) => !c.front).map((c) => ({ title: (c.title || '').trim(), text: clean(c.text) }));
+  if (parts.length === 1 && book.chapters[0]?.whole && book.pages) parts = [{ title: '', text: book.pages.join('\n') }];
+  const total = parts.reduce((n, c) => n + c.text.length, 0) || 1;
+  const maxLen = Math.max(14000, Math.min(32000, Math.round(total / 24))); // ~15 pages; ~24 sections in a long novel
+  const bookTitle = String(book.title || '').toLowerCase().trim();
+  const realChapters = parts.filter((c) => c.title && c.title.toLowerCase() !== bookTitle).length >= 3;
+  const out = [];
+  parts.forEach((c, ci) => {
+    const pieces = splitText(c.text, maxLen);
+    pieces.forEach((t, k) => {
+      const named = realChapters && c.title && c.title.toLowerCase() !== bookTitle;
+      out.push({ title: named ? (pieces.length > 1 ? `${c.title} · part ${k + 1}` : c.title) : '', text: t });
+    });
+  });
+  let n = 0;
+  for (const x of out) if (!x.title) x.title = `Part ${++n}`;
+  return { list: out, unit: realChapters ? 'chapter' : 'part' };
+}
+
+export function structure(book) {
+  const { list, unit } = sections(book);
+  const total = list.reduce((n, c) => n + c.text.length, 0) || 1;
+  let at = 0;
+  const chs = list.map((c) => {
+    const start = at / total; at += c.text.length;
+    const body = c.text.replace(new RegExp('^\\s*' + c.title.replace(/ · part \d+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '').replace(/^\s*(chapter\s+\w+[:.]?\s*)/i, '');
+    return { title: c.title, start, end: at / total, opening: firstSentence(body) };
+  });
+  chs.unit = unit;
+  return chs;
+}
+export const chapterTexts = (book) => sections(book).list.map((c) => c.text);
+// A companion set up before sections existed may have one giant "chapter" (a book without chapters).
+export const needsResplit = (chs) => !chs?.v2 && chs?.length && chs.some((c) => c.end - c.start > 0.12);
 
 // ---------- getting to know the chapters you've finished ----------
 const S = (type, extra = {}) => ({ type, ...extra });

@@ -41,7 +41,8 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
 - **Previously on…**, **Who's who** and **Threads to watch:** the questions the story has raised, never the answers, marked answered once you've read the answer.
 - **Next time on…:** the next chapter's title and first line.
 - **The book's colour story:** each chapter you read adds its mood colour.
-- **How it stays spoiler-proof:** Gemini, with your free key, only ever sees chapters you've **finished**, a few at a time, plus what it wrote about earlier ones. It's told to ignore anything it knows about the book from elsewhere.
+- **Books without chapters, and long chapters:** these are split into sections of about 15 pages at scene or paragraph breaks, so the companion updates every few sittings rather than only at the end. The page shows how many pages until the next update.
+- **How it stays spoiler-proof:** Gemini, with your free key, only ever sees sections you've **finished**, a few at a time, plus what it wrote about earlier ones. It's told to ignore anything it knows about the book from elsewhere.
 
 **Scan a page**
 - Tap **📷 Scan a page** on a book (or in the Notebook), photograph the page, and tap the lines you want. **To here** selects everything between two lines.

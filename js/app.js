@@ -2140,11 +2140,14 @@ async function setupCompanion(b, file) {
     const book = await Comp.readBook(file);
     await Comp.saveBookText(b.id, book);
     const old = b.companion || {};
-    b.companion = { on: old.on !== false, character: old.character || '', chapters: Comp.structure(book), analysedTo: 0, cast: [], threads: [], recaps: [], file: book.fileName };
+    const chs = Comp.structure(book);
+    b.companion = { on: old.on !== false, character: old.character || '', chapters: [...chs], unit: chs.unit, v: 2, analysedTo: 0, cast: [], threads: [], recaps: [], file: book.fileName };
     if (!b.pages && book.pageCount) b.pages = book.pageCount;
     save();
     compJob.busy = false;
-    toast(`Found ${plural(b.companion.chapters.length, 'chapter')}. Your companion is ready`);
+    const n = b.companion.chapters.length, base = new Set(b.companion.chapters.map((c) => c.title.replace(/ · part \d+$/, ''))).size;
+    toast(b.companion.unit === 'part' ? `No chapters in this book, so it's split into ${n} parts of about 15 pages. Your companion is ready`
+      : base === n ? `Found ${plural(n, 'chapter')}. Your companion is ready` : `Found ${plural(base, 'chapter')} (long ones split, ${n} sections in all). Your companion is ready`);
     render();
   } catch (e) { Object.assign(compJob, { busy: false, err: e.message || 'That file couldn’t be read.' }); render(); }
 }
@@ -2155,7 +2158,7 @@ async function catchUpCompanion(b) {
   if (compJob.bookId === b.id && (compJob.missingText || (compJob.failedAt && Date.now() - compJob.failedAt < 120000))) return; // don't retry in a loop
   const p = readFraction(b);
   const finished = comp.chapters.filter((c) => c.end <= p + EPS).length;
-  if ((comp.analysedTo || 0) >= finished) return;
+  if ((comp.analysedTo || 0) >= finished && comp.v === 2) return;
   Object.assign(compJob, { bookId: b.id, busy: true, err: '', wait: 0, missingText: false, failedAt: 0 });
   const here = () => location.hash === '#/companion/' + b.id;
   if (here()) render();
@@ -2163,6 +2166,18 @@ async function catchUpCompanion(b) {
     Comp ||= await import('./companion.js');
     const book = await Comp.loadBookText(b.id);
     if (!book) { Object.assign(compJob, { busy: false, missingText: true }); if (here()) render(); return; }
+    if (comp.v !== 2) { // set up before sections existed: re-split, keeping what's still valid
+      const chs = Comp.structure(book);
+      const keep = (comp.analysedTo || 0) === 0;
+      Object.assign(comp, { chapters: [...chs], unit: chs.unit, v: 2 }, keep ? {} : { analysedTo: 0, cast: [], threads: [], recaps: [] });
+      save({ quiet: true });
+      const fin = comp.chapters.filter((c) => c.end <= p + EPS).length;
+      if (fin === 0) { compJob.busy = false; if (here()) render(); return; }
+      return Comp.analyse(book, comp, fin, { title: b.title, author: b.author }, {
+        onBatch: () => { save({ quiet: true }); if (here()) render(); },
+        onWait: (sec) => { compJob.wait = sec; if (here()) render(); },
+      }).then(() => { compJob.busy = false; compJob.wait = 0; save(); });
+    }
     await Comp.analyse(book, comp, finished, { title: b.title, author: b.author }, {
       onBatch: () => { save({ quiet: true }); if (here()) render(); },
       onWait: (sec) => { compJob.wait = sec; if (here()) render(); },
@@ -2225,18 +2240,20 @@ function viewCompanion(id) {
   const answered = threads.filter((t) => t.answeredAt != null && t.answeredAt <= p + EPS);
   const next = chs[cur + 1] && chs[cur].end > p + EPS ? chs[cur + 1] : chs.find((c) => c.start >= p + EPS);
   const moodsSeen = [...new Set(chs.filter((c) => seg(c) > 0 && c.mood).map((c) => c.mood))];
-  const status = job.busy ? `<p class="cmp-status muted small">${job.wait ? `Waiting ${job.wait}s for Google’s free per-minute limit…` : `Catching up on what you've read (chapter ${(comp.analysedTo || 0) + 1} of ${finished})…`}</p>`
+  const status = job.busy ? `<p class="cmp-status muted small">${job.wait ? `Waiting ${job.wait}s for Google’s free per-minute limit…` : `Catching up on what you've read (${comp.unit || 'chapter'} ${(comp.analysedTo || 0) + 1} of ${finished})…`}</p>`
     : job.missingText ? `<div class="deepen-card"><b>Your companion needs the book again</b><p class="muted small">The book's text isn't on this device. Choose the same file to carry on.</p><label class="btn primary">Choose the book file${fileInput}</label></div>`
     : job.err ? `<p class="sync-err small">${esc(job.err)}</p>`
     : !hasAI() ? '<p class="muted small">Add your free Gemini key (Settings → AI assistant) for recaps, who’s who and portraits.</p>' : '';
   const L = (c) => [...(c.roles || [])].reverse().find((x) => x.at <= p + EPS)?.text || '';
+  const unit = comp.unit || 'chapter';
+  const pagesPer = b.pages ? Math.max(5, Math.round(b.pages / chs.length)) : 15;
   return `
     <a href="#/book/${b.id}" class="back">← ${esc(b.title)}</a>
     <section class="cmp-head card">${bottle}
       <div class="grow">
         <span class="eyebrow">Companion</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}</p>
         <div class="cmp-pct">${pctTxt}${b.pages ? `<small> · page ${b.currentPage || 0} of ${b.pages}</small>` : ''}</div>
-        <div class="muted small">${p >= 1 ? 'Finished' : `Episode ${cur + 1} of ${chs.length}: ${esc(chs[cur].title)}`}</div>
+        <div class="muted small">${p >= 1 ? 'Finished' : `${unit === 'part' ? 'Part' : 'Episode'} ${cur + 1} of ${chs.length}${unit === 'part' ? '' : `: ${esc(chs[cur].title)}`}${b.pages ? ` · ${Math.max(1, Math.round((chs[cur].end - p) * b.pages))} pages to the next update` : ''}`}</div>
         <div class="cmp-stripe" title="The book's colour story so far">${stripe}</div>
         ${progressBtns}
       </div>
@@ -2246,7 +2263,7 @@ function viewCompanion(id) {
     <section class="card section">
       <div class="cmp-card-head"><h2>Your companion</h2><button class="cmp-switch" data-action="cmp-toggle" data-id="${b.id}" aria-pressed="${comp.on !== false}"><span class="track"></span>${comp.on !== false ? 'Portrait on' : 'Portrait off'}</button></div>
       ${comp.on === false ? '<p class="muted">The portrait is off. Turn it on to choose a character and watch them come into colour as you read.</p>'
-        : !chosen ? `<p class="muted">${hasAI() ? 'Finish the first chapter to meet the characters. Then choose one to keep you company.' : 'Add your Gemini key to meet the characters.'}</p>`
+        : !chosen ? `<p class="muted">${!hasAI() ? 'Add your Gemini key to meet the characters.' : job.busy ? 'Getting to know the characters you’ve met…' : `Finish the first ${unit} (about ${pagesPer} pages) to meet the characters. Then choose one to keep you company.`}</p>`
         : (() => {
           const lv = Comp.portraitLevel(chosen, p);
           return `<div class="cmp-companion">
@@ -2265,8 +2282,8 @@ function viewCompanion(id) {
 
     <section class="card section">
       <h2>Previously on…</h2>
-      <p class="cmp-gate">Only what happens in the chapters you've finished.</p>
-      <p class="cmp-recap">${recap ? esc(recap.text) : finished ? 'Getting to know what you’ve read…' : 'Finish your first chapter to unlock the first recap.'}</p>
+      <p class="cmp-gate">Only what happens in the ${unit}s you've finished.</p>
+      <p class="cmp-recap">${recap ? esc(recap.text) : finished ? 'Getting to know what you’ve read…' : `Finish the first ${unit} (about ${pagesPer} pages) to unlock the first recap.`}</p>
     </section>
 
     <section class="card section">
@@ -2276,7 +2293,7 @@ function viewCompanion(id) {
         : '<p class="muted">No open questions yet. They’ll appear as the story raises them.</p>'}
     </section>
 
-    ${next && p < 1 ? `<section class="cmp-next"><span class="eyebrow">Next time on…</span><h3>${esc(next.title)}</h3>${next.opening ? `<p>“${esc(next.opening)}”</p>` : ''}<div class="small">Only its first line, the one you'd read on turning the page.</div></section>` : ''}
+    ${next && p < 1 ? `<section class="cmp-next"><span class="eyebrow">Next time on…</span><h3>${unit === 'part' ? 'The next part' : esc(next.title)}</h3>${next.opening ? `<p>“${esc(next.opening)}”</p>` : ''}<div class="small">Only its first line, the one you'd read on turning the page.</div></section>` : ''}
 
     <section class="card section">
       <h2>Who's who</h2>
@@ -2289,11 +2306,11 @@ function viewCompanion(id) {
 
     <section class="card section">
       <h2>The book's colour story</h2>
-      <p class="cmp-gate">Each chapter you read adds its mood. Finish the book for its whole journey in colour.</p>
+      <p class="cmp-gate">Each ${unit} you read adds its mood. Finish the book for its whole journey in colour.</p>
       <div class="cmp-story">${stripe}</div>
-      <div class="cmp-moods">${moodsSeen.map((m) => `<span><b style="background:${Comp?.MOODS?.[m] || '#999'}"></b>${esc(m)}</span>`).join('') || '<span class="muted">The first colour arrives when you finish a chapter.</span>'}</div>
+      <div class="cmp-moods">${moodsSeen.map((m) => `<span><b style="background:${Comp?.MOODS?.[m] || '#999'}"></b>${esc(m)}</span>`).join('') || `<span class="muted">The first colour arrives when you finish a ${unit}.</span>`}</div>
     </section>
-    <p class="muted small cmp-foot">Gemini has read ${comp.analysedTo ? `up to the end of chapter ${comp.analysedTo} (the last one you've finished)` : 'nothing yet'}. Made from ${esc(comp.file || 'your copy')}. <button class="link-btn small danger" data-action="cmp-reset" data-id="${b.id}">Remove the companion</button></p>`;
+    <p class="muted small cmp-foot">Gemini has read ${comp.analysedTo ? `up to the end of ${unit} ${comp.analysedTo} (the last one you've finished)` : 'nothing yet'}. Made from ${esc(comp.file || 'your copy')}. <button class="link-btn small danger" data-action="cmp-reset" data-id="${b.id}">Remove the companion</button></p>`;
 }
 
 // ============ READING TIMER ============
