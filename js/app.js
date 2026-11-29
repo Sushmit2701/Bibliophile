@@ -227,10 +227,11 @@ const routes = {
   clubs: viewClubs,
   briefs: viewBriefs,
   brief: viewBrief,
+  companion: viewCompanion,
   club: viewClub,
   join: viewJoin,
 };
-const NAV_ALIAS = { club: 'clubs', join: 'clubs', brief: 'briefs' };
+const NAV_ALIAS = { club: 'clubs', join: 'clubs', brief: 'briefs', companion: 'library' };
 const ui = { // transient UI state that survives re-renders
   libStatus: 'all', libSort: db.settings.libSort || 'year', libQuery: '',
   nKind: 'all', nQuery: '', nTag: '', nFav: false, nBook: '',
@@ -629,6 +630,7 @@ function viewBook(id) {
           <button class="btn primary" data-action="add-item" data-book="${b.id}">+ Add highlight</button>
           <button class="btn" data-action="scan" data-book="${b.id}">📷 Scan a page</button>
           ${b.brief ? `<a class="btn" href="#/brief/${b.id}">✧ Read the brief</a>` : ''}
+          <a class="btn" href="#/companion/${b.id}">✦ Companion</a>
           <button class="btn" data-action="timer-start" data-id="${b.id}">Start reading</button>
           <button class="btn" data-action="log-session" data-id="${b.id}">Log reading</button>
           <button class="btn" data-action="edit-book" data-id="${b.id}">Edit</button>
@@ -2123,6 +2125,177 @@ function listenChapter(b, i) {
   setListen(b.id, { tab: 'chapters', i, total: b.brief.chapters.length });
 }
 
+// ============ COMPANION (for novels) ============
+// A spoiler-proof companion: the book fills with your progress, an optional portrait comes into colour,
+// and recaps, who's who, threads and chapter moods are written only from chapters you've finished.
+let Comp = null;
+const compJob = { bookId: '', busy: false, err: '', wait: 0, missingText: false };
+const readFraction = (b) => (b.status === 'finished' ? 1 : b.pages ? Math.min(1, (b.currentPage || 0) / b.pages) : 0);
+const EPS = 0.002;
+
+async function setupCompanion(b, file) {
+  Object.assign(compJob, { bookId: b.id, busy: true, err: '', missingText: false }); render();
+  try {
+    Comp ||= await import('./companion.js');
+    const book = await Comp.readBook(file);
+    await Comp.saveBookText(b.id, book);
+    const old = b.companion || {};
+    b.companion = { on: old.on !== false, character: old.character || '', chapters: Comp.structure(book), analysedTo: 0, cast: [], threads: [], recaps: [], file: book.fileName };
+    if (!b.pages && book.pageCount) b.pages = book.pageCount;
+    save();
+    compJob.busy = false;
+    toast(`Found ${plural(b.companion.chapters.length, 'chapter')}. Your companion is ready`);
+    render();
+  } catch (e) { Object.assign(compJob, { busy: false, err: e.message || 'That file couldn’t be read.' }); render(); }
+}
+
+// Catch up on chapters you've finished (only those), in the background.
+async function catchUpCompanion(b) {
+  const comp = b.companion; if (!comp || compJob.busy || !hasAI()) return;
+  if (compJob.bookId === b.id && (compJob.missingText || (compJob.failedAt && Date.now() - compJob.failedAt < 120000))) return; // don't retry in a loop
+  const p = readFraction(b);
+  const finished = comp.chapters.filter((c) => c.end <= p + EPS).length;
+  if ((comp.analysedTo || 0) >= finished) return;
+  Object.assign(compJob, { bookId: b.id, busy: true, err: '', wait: 0, missingText: false, failedAt: 0 });
+  const here = () => location.hash === '#/companion/' + b.id;
+  if (here()) render();
+  try {
+    Comp ||= await import('./companion.js');
+    const book = await Comp.loadBookText(b.id);
+    if (!book) { Object.assign(compJob, { busy: false, missingText: true }); if (here()) render(); return; }
+    await Comp.analyse(book, comp, finished, { title: b.title, author: b.author }, {
+      onBatch: () => { save({ quiet: true }); if (here()) render(); },
+      onWait: (sec) => { compJob.wait = sec; if (here()) render(); },
+    });
+    compJob.busy = false; compJob.wait = 0;
+    save();
+  } catch (e) {
+    Object.assign(compJob, { busy: false, wait: 0, failedAt: Date.now(), err: /JSON|token|Unexpected/i.test(e.message || '') ? 'The AI’s answer came back garbled. It will try again in a couple of minutes.' : e.message });
+    if (here()) render();
+  }
+}
+
+function viewCompanion(id) {
+  if (!Comp) { import('./companion.js').then((m) => { Comp = m; render(); }); return '<p class="muted">Opening your companion…</p>'; }
+  const b = getBook(id);
+  if (!b) return '<a href="#/library" class="back">← Library</a><p class="empty">Book not found.</p>';
+  const comp = b.companion;
+  const p = readFraction(b);
+  const pctTxt = `${Math.round(p * 100)}%`;
+  const job = compJob.bookId === b.id ? compJob : {};
+  const fileInput = `<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-companion-file="${b.id}" hidden>`;
+  const progressBtns = `<div class="row gap wrap cmp-actions"><button class="btn primary" data-action="timer-start" data-id="${b.id}">Start reading</button><button class="btn" data-action="log-session" data-id="${b.id}">Log pages</button></div>`;
+  const bottle = `<div class="cmp-bottle" style="--fill:${(p * 100).toFixed(1)}%">
+      <div class="cmp-faint">${cover(b, 'lg')}</div>
+      <div class="cmp-full">${cover(b, 'lg')}</div>
+      ${p > 0 && p < 1 ? '<svg class="cmp-surface" viewBox="0 0 400 12" preserveAspectRatio="none"><path class="cmp-wave" d="M0 6 q25 -6 50 0 t50 0 t50 0 t50 0 t50 0 t50 0 t50 0 t50 0" fill="none" stroke="rgba(255,255,255,.75)" stroke-width="2"/></svg>' : ''}
+    </div>`;
+  if (!comp) {
+    return `<a href="#/book/${b.id}" class="back">← ${esc(b.title)}</a>
+      <section class="cmp-head card">${bottle}
+        <div class="grow"><span class="eyebrow">Companion</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}</p>
+          <div class="cmp-pct">${pctTxt}${b.pages ? `<small> · page ${b.currentPage || 0} of ${b.pages}</small>` : ''}</div>
+          ${progressBtns}</div></section>
+      <section class="card section cmp-setup">
+        <h2>Set up your companion</h2>
+        <p>A companion for this novel that keeps you reading, without spoilers:</p>
+        <ul class="club-points">
+          <li>The book fills with colour as you read, and a character you choose comes into colour with it.</li>
+          <li><b>Previously on…</b>, <b>Who's who</b> and <b>Threads to watch</b>, written only from chapters you've finished.</li>
+          <li><b>Next time on…</b>: the next chapter's title and first line, and the book's <b>colour story</b>, chapter by chapter.</li>
+        </ul>
+        <p class="muted small">Choose the book's file (PDF or EPUB without copy protection). It's read on this device. Gemini, with your key, only ever sees chapters you've already finished, so it can't spoil what comes next.</p>
+        ${job.err ? `<p class="sync-err small">${esc(job.err)}</p>` : ''}
+        <label class="btn primary">${job.busy ? 'Reading the book…' : 'Choose the book file'}${fileInput}</label>
+        ${!hasAI() ? '<p class="muted small">You’ll also need your free Gemini key (Settings → AI assistant) for the recaps and portraits. The book filling up works without it.</p>' : ''}
+      </section>`;
+  }
+  // keep up with the chapters you've finished
+  setTimeout(() => catchUpCompanion(b), 0);
+  const chs = comp.chapters;
+  let cur = chs.findIndex((c) => c.end > p + EPS); if (cur < 0) cur = chs.length - 1;
+  const finished = chs.filter((c) => c.end <= p + EPS).length;
+  const seg = (c) => Math.max(0, Math.min(p, c.end) - c.start);
+  const stripe = chs.map((c) => (seg(c) > 0 ? `<i style="flex-grow:${seg(c).toFixed(4)};background:${Comp?.MOODS?.[c.mood] || (c.mood ? '#9fb7b9' : 'var(--rule-strong)')}" title="${esc(c.title)}${c.mood ? ' · ' + c.mood : ''}"></i>` : '')).join('') + (p < 1 ? `<i class="unread" style="flex-grow:${(1 - p).toFixed(4)}"></i>` : '');
+  const met = (comp.cast || []).filter((c) => c.at <= p + EPS);
+  const chosen = met.find((c) => c.id === comp.character) || met[0];
+  const recap = [...(comp.recaps || [])].reverse().find((x) => x.at <= p + EPS);
+  const threads = (comp.threads || []).filter((t) => t.at <= p + EPS);
+  const open = threads.filter((t) => !(t.answeredAt != null && t.answeredAt <= p + EPS));
+  const answered = threads.filter((t) => t.answeredAt != null && t.answeredAt <= p + EPS);
+  const next = chs[cur + 1] && chs[cur].end > p + EPS ? chs[cur + 1] : chs.find((c) => c.start >= p + EPS);
+  const moodsSeen = [...new Set(chs.filter((c) => seg(c) > 0 && c.mood).map((c) => c.mood))];
+  const status = job.busy ? `<p class="cmp-status muted small">${job.wait ? `Waiting ${job.wait}s for Google’s free per-minute limit…` : `Catching up on what you've read (chapter ${(comp.analysedTo || 0) + 1} of ${finished})…`}</p>`
+    : job.missingText ? `<div class="deepen-card"><b>Your companion needs the book again</b><p class="muted small">The book's text isn't on this device. Choose the same file to carry on.</p><label class="btn primary">Choose the book file${fileInput}</label></div>`
+    : job.err ? `<p class="sync-err small">${esc(job.err)}</p>`
+    : !hasAI() ? '<p class="muted small">Add your free Gemini key (Settings → AI assistant) for recaps, who’s who and portraits.</p>' : '';
+  const L = (c) => [...(c.roles || [])].reverse().find((x) => x.at <= p + EPS)?.text || '';
+  return `
+    <a href="#/book/${b.id}" class="back">← ${esc(b.title)}</a>
+    <section class="cmp-head card">${bottle}
+      <div class="grow">
+        <span class="eyebrow">Companion</span><h1>${esc(b.title)}</h1><p class="author">${esc(b.author)}</p>
+        <div class="cmp-pct">${pctTxt}${b.pages ? `<small> · page ${b.currentPage || 0} of ${b.pages}</small>` : ''}</div>
+        <div class="muted small">${p >= 1 ? 'Finished' : `Episode ${cur + 1} of ${chs.length}: ${esc(chs[cur].title)}`}</div>
+        <div class="cmp-stripe" title="The book's colour story so far">${stripe}</div>
+        ${progressBtns}
+      </div>
+    </section>
+    ${status}
+
+    <section class="card section">
+      <div class="cmp-card-head"><h2>Your companion</h2><button class="cmp-switch" data-action="cmp-toggle" data-id="${b.id}" aria-pressed="${comp.on !== false}"><span class="track"></span>${comp.on !== false ? 'Portrait on' : 'Portrait off'}</button></div>
+      ${comp.on === false ? '<p class="muted">The portrait is off. Turn it on to choose a character and watch them come into colour as you read.</p>'
+        : !chosen ? `<p class="muted">${hasAI() ? 'Finish the first chapter to meet the characters. Then choose one to keep you company.' : 'Add your Gemini key to meet the characters.'}</p>`
+        : (() => {
+          const lv = Comp.portraitLevel(chosen, p);
+          return `<div class="cmp-companion">
+            <div class="cmp-portrait">${Comp.portraitSVG(chosen, p)}</div>
+            <div>
+              <div class="cmp-stage">${Comp.stageName(lv)} · ${Math.round(lv * 100)}%</div>
+              <h3 class="cmp-name">${esc(chosen.name)}</h3>
+              <p class="muted">${esc(L(chosen))}</p>
+              <div class="cmp-details">${(chosen.details || []).filter((x) => x.at <= p + EPS).map((x) => `<span>✓ ${esc(x.label)}</span>`).join('') || '<span class="locked">Details are drawn in as the story mentions them</span>'}</div>
+              <div class="eyebrow" style="margin-top:1rem">Choose who keeps you company</div>
+              <div class="cmp-pick">${met.map((c) => `<button data-action="cmp-pick" data-id="${b.id}" data-c="${esc(c.id)}" aria-pressed="${c.id === chosen.id}">${esc(c.name)}</button>`).join('')}</div>
+            </div>
+          </div>`;
+        })()}
+    </section>
+
+    <section class="card section">
+      <h2>Previously on…</h2>
+      <p class="cmp-gate">Only what happens in the chapters you've finished.</p>
+      <p class="cmp-recap">${recap ? esc(recap.text) : finished ? 'Getting to know what you’ve read…' : 'Finish your first chapter to unlock the first recap.'}</p>
+    </section>
+
+    <section class="card section">
+      <h2>Threads to watch</h2>
+      <p class="cmp-gate">Questions the story has raised so far. Never the answers.</p>
+      ${threads.length ? `<ul class="cmp-threads">${open.map((t) => `<li><span class="q">${esc(t.q)}</span><span class="m">Open since ${esc(chs.find((c) => Math.abs(c.end - t.at) < 1e-6)?.title || 'earlier')}</span></li>`).join('')}${answered.map((t) => `<li class="answered"><span class="q">${esc(t.q)}</span><span class="m">✓ Answered in ${esc(chs.find((c) => Math.abs(c.end - t.answeredAt) < 1e-6)?.title || 'a chapter you’ve read')}</span></li>`).join('')}</ul>`
+        : '<p class="muted">No open questions yet. They’ll appear as the story raises them.</p>'}
+    </section>
+
+    ${next && p < 1 ? `<section class="cmp-next"><span class="eyebrow">Next time on…</span><h3>${esc(next.title)}</h3>${next.opening ? `<p>“${esc(next.opening)}”</p>` : ''}<div class="small">Only its first line, the one you'd read on turning the page.</div></section>` : ''}
+
+    <section class="card section">
+      <h2>Who's who</h2>
+      <p class="cmp-gate">${plural(met.length, 'character')} met so far</p>
+      ${met.length ? `<div class="cmp-cast">${met.map((c) => `<div class="cmp-who"><div class="face">${Comp.portraitSVG(c, p, { small: true })}</div><div>
+        <h3>${esc(c.name)}</h3><p>${esc(L(c))}</p>
+        <div class="links">${(c.links || []).filter((x) => x.at <= p + EPS).map((x) => `<span>${esc(x.text)}</span>`).join('')}</div></div></div>`).join('')}</div>`
+        : '<p class="muted">Characters appear here as you meet them.</p>'}
+    </section>
+
+    <section class="card section">
+      <h2>The book's colour story</h2>
+      <p class="cmp-gate">Each chapter you read adds its mood. Finish the book for its whole journey in colour.</p>
+      <div class="cmp-story">${stripe}</div>
+      <div class="cmp-moods">${moodsSeen.map((m) => `<span><b style="background:${Comp?.MOODS?.[m] || '#999'}"></b>${esc(m)}</span>`).join('') || '<span class="muted">The first colour arrives when you finish a chapter.</span>'}</div>
+    </section>
+    <p class="muted small cmp-foot">Gemini has read ${comp.analysedTo ? `up to the end of chapter ${comp.analysedTo} (the last one you've finished)` : 'nothing yet'}. Made from ${esc(comp.file || 'your copy')}. <button class="link-btn small danger" data-action="cmp-reset" data-id="${b.id}">Remove the companion</button></p>`;
+}
+
 // ============ READING TIMER ============
 // The timer is stored as timestamps, so it keeps counting if you close the app or lock your phone.
 function timerMs() {
@@ -3459,6 +3632,13 @@ document.addEventListener('click', async (e) => {
       else toast('Saved to your notebook');
       break;
     }
+    case 'cmp-toggle': { const bk = getBook(id); bk.companion.on = bk.companion.on === false; save(); break; }
+    case 'cmp-pick': { const bk = getBook(id); bk.companion.character = el.dataset.c; save(); toast('Your companion is chosen'); break; }
+    case 'cmp-reset': {
+      const bk = getBook(id); if (!bk?.companion || !confirm('Remove the companion for this book? Your reading progress stays.')) break;
+      delete bk.companion; save(); toast('Companion removed');
+      break;
+    }
     case 'brief-deepen': {
       const bk = getBook(id); if (!bk) break;
       Briefs ||= await import('./briefs.js');
@@ -3609,6 +3789,15 @@ document.addEventListener('change', async (e) => {
     if (el.checked && set.size >= ch.habits.length) toast(`Day ${planDay(ch)} done ✓`);
     // refresh the little calendar without redrawing the page
     $$(`[data-habit^="${bid}|"]`).forEach((x) => { const grid = x.closest('.plan-card')?.querySelector('.plan-grid'); if (grid) grid.outerHTML = planGrid(ch); });
+    return;
+  }
+  if (el.dataset.companionFile && el.files?.[0]) {
+    const bk = getBook(el.dataset.companionFile), file = el.files[0]; el.value = '';
+    if (bk.companion?.chapters?.length) {
+      // the same book again, after its text was missing on this device
+      try { Comp ||= await import('./companion.js'); await Comp.saveBookText(bk.id, await Comp.readBook(file)); compJob.missingText = false; toast('Thanks, carrying on'); render(); }
+      catch (e) { toast(e.message); }
+    } else setupCompanion(bk, file);
     return;
   }
   if (el.dataset.askfile && el.files?.[0]) {

@@ -34,6 +34,15 @@ No account needed, no build step. It's plain HTML/CSS/JS. In **personal mode** (
 - **Privacy:** the book's text is sent to Gemini with your key only when you press **Make the brief**, and on the free plan Google may use it to improve its products. The file itself isn't uploaded; its extracted text is kept on that device only (never synced), so a brief can be improved later without choosing the file again. Kindle and Apple Books purchases are copy-protected, so they can't be used.
 - **Finding it:** Briefs is in the sidebar on computers, and under **Library → Briefs** on phones.
 
+**Companion for novels (spoiler-proof)**
+- **Setting up:** tap **✦ Companion** on any book's page and choose the novel's file (PDF or EPUB without copy protection). It's read on your device, and its chapters are found straight away.
+- **The book fills with colour** up to the percentage you've read, using your reading log and timer. It's complete when you finish.
+- **Your companion portrait** (optional, switch it off any time): pick a character you've met. Their portrait, drawn by the app, goes from a faint sketch to full colour as you read. Details such as a scar or a scarf are drawn in once the story has mentioned them.
+- **Previously on…**, **Who's who** and **Threads to watch:** the questions the story has raised, never the answers, marked answered once you've read the answer.
+- **Next time on…:** the next chapter's title and first line.
+- **The book's colour story:** each chapter you read adds its mood colour.
+- **How it stays spoiler-proof:** Gemini, with your free key, only ever sees chapters you've **finished**, a few at a time, plus what it wrote about earlier ones. It's told to ignore anything it knows about the book from elsewhere.
+
 **Scan a page**
 - Tap **📷 Scan a page** on a book (or in the Notebook), photograph the page, and tap the lines you want. **To here** selects everything between two lines.
 - **Saving:** **Save highlight** saves the selected lines straight to your notebook with the book and page number (the page number is filled in for you when it's printed on the page). You can then pick more lines from the same photo.
@@ -158,6 +167,7 @@ js/yearcard.js        "my year in books" story image
 js/covers.js          cover lookup (Open Library → Google Books), saved copies, backup
 js/ai.js              Gemini calls, review tidying, caption / reel templates
 js/scan.js            scan a page: reads photos of pages on your device
+js/companion.js       companion for novels: chapters, spoiler-gated recaps, cast, threads, moods, drawn portraits
 js/briefs.js          briefs: reads PDF/EPUB books on your device, asks Gemini for the brief, checks quotes
 js/vendor/pdfjs/      Mozilla's pdf.js, used to read PDF text (Apache-2.0)
 js/vendor/tesseract/  the bundled Tesseract text reader (Apache-2.0)

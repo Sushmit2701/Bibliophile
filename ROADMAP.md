@@ -30,6 +30,16 @@ These are now built:
 - **"Read next" from briefs:** if you loved a brief, put the full book on Want to read, and feed it into Recommendations.
 - **Collections of briefs:** for example "Money", "Health", "Work", using the same shelf design as the Library.
 
+## Companion for novels: done (Nov 2026)
+- Book fills with your progress; optional drawn portrait of a chosen character; Previously on…; Who's who; Threads to watch; Next time on…; the book's colour story. Gemini sees only finished chapters.
+
+**Ideas for later**
+- **Setting postcards:** a simple drawn card for each new place the story reaches.
+- **The tension line:** a heartbeat-style line of how tense each chapter you've read was.
+- **Matching sounds:** reading-room sounds that suit the current scene.
+- **The finale:** a shareable image when you finish the book, with the full portrait and colour story.
+- **Your own picture:** choose your own picture for a character, revealed the same way.
+
 ## Also waiting
 - **Deadline reminders for book clubs (step 4):**
   - in-app first: a "due soon" card on Home
