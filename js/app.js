@@ -328,6 +328,8 @@ function viewHome() {
       <p class="muted">${plural(db.books.length, 'book')} on your shelves · ${plural(db.items.length, 'passage')} kept</p>
     </header>
 
+    ${companionOnHome()}
+
     ${daily ? featuredPassage(daily) : ''}
 
     <div class="ledger">
@@ -2161,7 +2163,7 @@ async function catchUpCompanion(b) {
   const finished = comp.chapters.filter((c) => c.end <= p + EPS).length;
   if ((comp.analysedTo || 0) >= finished && comp.v === 2) return;
   Object.assign(compJob, { bookId: b.id, busy: true, err: '', wait: 0, missingText: false, failedAt: 0 });
-  const here = () => location.hash === '#/companion/' + b.id;
+  const here = () => location.hash === '#/companion/' + b.id || onHome();
   if (here()) render();
   try {
     Comp ||= await import('./companion.js');
@@ -2189,6 +2191,134 @@ async function catchUpCompanion(b) {
     Object.assign(compJob, { busy: false, wait: 0, failedAt: Date.now(), err: /JSON|token|Unexpected/i.test(e.message || '') ? 'The AI’s answer came back garbled. It will try again in a couple of minutes.' : e.message });
     if (here()) render();
   }
+}
+
+const onHome = () => { const r = location.hash.replace(/^#\/?/, '').split('/')[0]; return !routes[r] || routes[r] === viewHome; };
+
+// Moments: one key moment for each part you've finished, in the colour of its mood.
+function momentsSection(b, comp, p) {
+  const unit = comp.unit || 'chapter';
+  const done = comp.chapters.map((c, i) => ({ c, i })).filter(({ c }) => c.end <= p + EPS);
+  const faces = (c) => (comp.cast || []).filter((x) => Math.abs(x.at - c.end) < 1e-9);
+  const rows = done.filter(({ c }) => c.moment || faces(c).length);
+  const shown = ui.momentsAll || rows.length <= 6 ? rows : rows.slice(-6);
+  const label = ({ c, i }) => (unit === 'part' ? `Part ${i + 1}` : `Chapter ${i + 1}${/^(chapter|part)\s/i.test(c.title) ? '' : ` · ${esc(c.title)}`}`);
+  return `<section class="card section">
+    <h2>Moments</h2>
+    <p class="cmp-gate">One moment from each ${unit} you've finished</p>
+    ${rows.length ? `${shown.length < rows.length ? `<button class="link-btn small mo-more" data-action="cmp-moments-all">Show all ${rows.length} moments</button>` : ''}
+      <ol class="mo-list">${shown.map((r) => `<li style="--m:${Comp.MOODS[r.c.mood] || 'var(--rule-strong)'}">
+        <div class="mo-when">${label(r)}${r.c.mood ? ` · <span>${esc(r.c.mood)}</span>` : ''}</div>
+        ${r.c.moment ? `<p>${esc(r.c.moment)}</p>` : ''}
+        ${faces(r.c).length ? `<div class="mo-met">${faces(r.c).map((x) => `<span>Met ${esc(x.name)}</span>`).join('')}</div>` : ''}
+      </li>`).join('')}</ol>
+      ${ui.momentsAll && rows.length > 6 ? '<button class="link-btn small" data-action="cmp-moments-all">Show only the latest</button>' : ''}`
+      : `<p class="muted">${done.length ? 'Moments are kept from your next update onwards.' : `Your first moment arrives when you finish the first ${unit}.`}</p>`}
+  </section>`;
+}
+
+// The relationship web: who's connected to whom, so far.
+function webSection(b, comp, p, chosen) {
+  const { met, edges } = Comp.ties(comp, p, EPS);
+  if (met.length < 2) return '';
+  const n = met.length;
+  const W = 400, H = n <= 2 ? 220 : 380, cx = W / 2, cy = H / 2;
+  const R = n <= 2 ? 110 : Math.min(140, 70 + n * 10), r = n > 9 ? 22 : 28;
+  const pos = new Map(met.map((c, i) => {
+    const a = n <= 2 ? Math.PI * i : -Math.PI / 2 + (2 * Math.PI * i) / n;
+    return [c.id, { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) * (n <= 2 ? 0 : 0.88) }];
+  }));
+  const linked = (id) => edges.some((e) => e.a === id || e.b === id);
+  const sel = met.find((c) => c.id === ui.webSel?.[b.id]) || (chosen && linked(chosen.id) ? chosen : null)
+    || met.slice().sort((x, y) => edges.filter((e) => e.a === y.id || e.b === y.id).length - edges.filter((e) => e.a === x.id || e.b === x.id).length)[0];
+  const mine = edges.filter((e) => e.a === sel.id || e.b === sel.id);
+  const s = (2 * r) / 84;
+  const name = (id) => met.find((c) => c.id === id)?.name || '';
+  const lines = edges.map((e) => {
+    const A = pos.get(e.a), B = pos.get(e.b), on = e.a === sel.id || e.b === sel.id;
+    return `<line x1="${A.x.toFixed(1)}" y1="${A.y.toFixed(1)}" x2="${B.x.toFixed(1)}" y2="${B.y.toFixed(1)}" class="${on ? 'on' : ''}"/>`;
+  }).join('');
+  const nodes = met.map((c, i) => {
+    const { x, y } = pos.get(c.id), on = c.id === sel.id;
+    const near = on || mine.some((e) => e.a === c.id || e.b === c.id);
+    const face = Comp.portraitSVG(c, p, { small: true, key: '-w' })
+      .replace('<svg ', `<svg x="${(x - 100 * s).toFixed(1)}" y="${(y - 100 * s).toFixed(1)}" width="${(200 * s).toFixed(1)}" height="${(240 * s).toFixed(1)}" `);
+    const ty = y > cy + 20 ? y + r + 16 : y - r - 8;
+    return `<g class="web-node${on ? ' on' : ''}${near ? '' : ' far'}" data-action="cmp-web" data-id="${b.id}" data-c="${esc(c.id)}">
+      <title>${esc(c.name)}</title>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" class="bg"/>
+      <g clip-path="url(#wc-${i})">${face}</g>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" class="ring"/>
+      <text x="${x.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle">${esc(c.name.length > 16 ? c.name.split(' ')[0] : c.name)}</text>
+    </g>`;
+  }).join('');
+  const defs = met.map((c, i) => { const { x, y } = pos.get(c.id); return `<clipPath id="wc-${i}"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}"/></clipPath>`; }).join('');
+  return `<section class="card section">
+    <h2>How they connect</h2>
+    <p class="cmp-gate">Only the ties you know about so far</p>
+    <div class="web-wrap"><svg class="web" viewBox="0 0 ${W} ${H}" role="img" aria-label="How the characters you've met are connected"><defs>${defs}</defs><g class="web-lines">${lines}</g>${nodes}</svg></div>
+    <div class="cmp-pick web-pick">${met.map((c) => `<button data-action="cmp-web" data-id="${b.id}" data-c="${esc(c.id)}" aria-pressed="${c.id === sel.id}">${esc(c.name)}</button>`).join('')}</div>
+    <div class="web-ties">${mine.length ? `<h3>${esc(sel.name)}</h3><ul>${mine.map((e) => {
+      const other = e.a === sel.id ? e.b : e.a;
+      return `<li><b>${esc(name(other))}</b><span>${e.labels.map((l) => esc(l.text)).join(' · ')}</span></li>`;
+    }).join('')}</ul>` : `<p class="muted small">No ties for ${esc(sel.name)} yet. They appear as the story reveals them.</p>`}</div>
+  </section>`;
+}
+
+// Home: the novel you're reading, with what's new since you last looked.
+let compLoading = false;
+function companionOnHome() {
+  const list = db.books.filter((b) => b.companion?.chapters?.length && b.status !== 'finished' && readFraction(b) < 1)
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  if (!list.length) return '';
+  if (!Comp) {
+    if (!compLoading) { compLoading = true; import('./companion.js').then((m) => { Comp = m; if (onHome()) render(); }); }
+    return '';
+  }
+  const b = list[0], comp = b.companion, chs = comp.chapters, p = readFraction(b), unit = comp.unit || 'chapter';
+  setTimeout(() => catchUpCompanion(b), 0);
+  let cur = chs.findIndex((c) => c.end > p + EPS); if (cur < 0) cur = chs.length - 1;
+  const c0 = chs[cur], into = Math.max(0, Math.min(1, (p - c0.start) / Math.max(1e-6, c0.end - c0.start)));
+  const toNext = b.pages ? Math.max(1, Math.round((c0.end - p) * b.pages)) : 0;
+  const met = (comp.cast || []).filter((c) => c.at <= p + EPS);
+  const who = comp.on !== false ? met.find((c) => c.id === comp.character) || met[0] : null;
+  const recap = [...(comp.recaps || [])].reverse().find((x) => x.at <= p + EPS);
+  // what's new since you last opened the companion
+  if (comp.seenTo == null) comp.seenTo = p;
+  const fresh = (at) => at > comp.seenTo + EPS && at <= p + EPS;
+  const news = [];
+  const newParts = chs.map((c, i) => ({ c, i })).filter(({ c }) => fresh(c.end));
+  const label = (i) => (unit === 'part' ? `part ${i + 1}` : `chapter ${i + 1}`);
+  if (newParts.length && (comp.recaps || []).some((x) => fresh(x.at))) news.push(`Recap to the end of ${label(newParts.at(-1).i)}`);
+  const newMoments = newParts.filter(({ c }) => c.moment).length;
+  if (newMoments) news.push(plural(newMoments, 'new moment'));
+  for (const c of (comp.cast || []).filter((x) => fresh(x.at))) news.push(`New face: ${c.name}`);
+  if (who) for (const d of (who.details || []).filter((x) => fresh(x.at))) news.push(`${who.name.split(' ')[0]}’s portrait: ${d.label.toLowerCase()}`);
+  const catching = newParts.length && (comp.analysedTo || 0) < chs.filter((c) => c.end <= p + EPS).length && hasAI() && !(compJob.bookId === b.id && compJob.missingText);
+  const C = 2 * Math.PI * 15;
+  const ring = `<svg class="cc-ring" viewBox="0 0 38 38" aria-hidden="true"><circle cx="19" cy="19" r="15" class="t"/><circle cx="19" cy="19" r="15" class="f" stroke-dasharray="${(into * C).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 19 19)"/></svg>`;
+  const short = (t) => (t.length > 150 ? t.slice(0, 150).replace(/\s+\S*$/, '') + '…' : t);
+  const more = list.length - 1;
+  return `<section class="cc${news.length ? ' has-news' : ''}">
+    ${news.length ? '<span class="cc-flag">New since you last read</span>' : ''}
+    <a class="cmp-bottle mini cc-bottle" href="#/companion/${b.id}" style="--fill:${(p * 100).toFixed(1)}%" aria-label="Open the companion"><div class="cmp-faint">${cover(b)}</div><div class="cmp-full">${cover(b)}</div></a>
+    <div class="cc-mid">
+      <span class="eyebrow">Your companion · reading now</span>
+      <h2 class="cc-title"><a href="#/companion/${b.id}">${esc(b.title)}</a></h2>
+      <div class="cc-meta">${Math.round(p * 100)}%${b.pages ? ` · page ${b.currentPage || 0} of ${b.pages}` : ''} · ${unit} ${cur + 1} of ${chs.length}</div>
+      ${toNext ? `<div class="cc-next">${ring}<span><b>${plural(toNext, 'page')}</b> to the next update${who ? `. ${esc(who.name.split(' ')[0])} gets a little more colour.` : '.'}</span></div>` : ''}
+      ${recap ? `<p class="cc-line"><i>Previously on…</i> ${esc(short(recap.text))}</p>` : `<p class="cc-line muted">Your first recap arrives when you finish the first ${unit}.</p>`}
+    </div>
+    ${who ? `<a class="cc-face" href="#/companion/${b.id}" title="${esc(who.name)}">${Comp.portraitSVG(who, p, { small: true, key: '-h' })}</a>` : ''}
+    ${news.length ? `<div class="cc-news"><b>Unlocked:</b>${news.slice(0, 4).map((x) => `<span>${esc(x)}</span>`).join('')}${news.length > 4 ? `<span>+${news.length - 4} more</span>` : ''}</div>`
+      : catching ? '<div class="cc-news quiet">Your companion is catching up on what you’ve read…</div>' : ''}
+    <div class="cc-actions">
+      <button class="btn primary sm" data-action="timer-start" data-id="${b.id}">Carry on reading</button>
+      <button class="btn sm" data-action="log-session" data-id="${b.id}">Log pages</button>
+      <a class="cc-open" href="#/companion/${b.id}">Open companion →</a>
+      ${more ? `<a class="cc-all muted small" href="#/companions">${more} more companion${more > 1 ? 's' : ''} →</a>` : ''}
+    </div>
+  </section>`;
 }
 
 // All your companions, and novels you're reading that could have one.
@@ -2249,7 +2379,7 @@ function viewCompanion(id) {
         <p>A companion for this novel that keeps you reading, without spoilers:</p>
         <ul class="club-points">
           <li>The book fills with colour as you read, and a character you choose comes into colour with it.</li>
-          <li><b>Previously on…</b>, <b>Who's who</b> and <b>Threads to watch</b>, written only from chapters you've finished.</li>
+          <li><b>Previously on…</b>, <b>Moments</b>, <b>Who's who</b> and a <b>web</b> of how the characters connect, written only from chapters you've finished.</li>
           <li><b>Next time on…</b>: the next chapter's title and first line, and the book's <b>colour story</b>, chapter by chapter.</li>
         </ul>
         <p class="muted small">Choose the book's file (PDF or EPUB without copy protection). It's read on this device. Gemini, with your key, only ever sees chapters you've already finished, so it can't spoil what comes next.</p>
@@ -2258,8 +2388,9 @@ function viewCompanion(id) {
         ${!hasAI() ? '<p class="muted small">You’ll also need your free Gemini key (Settings → AI assistant) for the recaps and portraits. The book filling up works without it.</p>' : ''}
       </section>`;
   }
-  // keep up with the chapters you've finished
+  // keep up with the chapters you've finished; what's new is now seen
   setTimeout(() => catchUpCompanion(b), 0);
+  if (!(comp.seenTo >= p)) setTimeout(() => { comp.seenTo = readFraction(b); save({ quiet: true }); }, 0);
   const chs = comp.chapters;
   let cur = chs.findIndex((c) => c.end > p + EPS); if (cur < 0) cur = chs.length - 1;
   const finished = chs.filter((c) => c.end <= p + EPS).length;
@@ -2322,6 +2453,8 @@ function viewCompanion(id) {
 
     ${next && p < 1 ? `<section class="cmp-next"><span class="eyebrow">Next time on…</span><h3>${unit === 'part' ? 'The next part' : esc(next.title)}</h3>${next.opening ? `<p>“${esc(next.opening)}”</p>` : ''}<div class="small">Only its first line, the one you'd read on turning the page.</div></section>` : ''}
 
+    ${momentsSection(b, comp, p)}
+
     <section class="card section">
       <h2>Who's who</h2>
       <p class="cmp-gate">${plural(met.length, 'character')} met so far</p>
@@ -2330,6 +2463,8 @@ function viewCompanion(id) {
         <div class="links">${(c.links || []).filter((x) => x.at <= p + EPS).map((x) => `<span>${esc(x.text)}</span>`).join('')}</div></div></div>`).join('')}</div>`
         : '<p class="muted">Characters appear here as you meet them.</p>'}
     </section>
+
+    ${webSection(b, comp, p, chosen)}
 
     <section class="card section">
       <h2>The book's colour story</h2>
@@ -3677,6 +3812,8 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'cmp-toggle': { const bk = getBook(id); bk.companion.on = bk.companion.on === false; save(); break; }
+    case 'cmp-web': { (ui.webSel ||= {})[id] = el.dataset.c; render(); break; }
+    case 'cmp-moments-all': { ui.momentsAll = !ui.momentsAll; render(); break; }
     case 'cmp-pick': { const bk = getBook(id); bk.companion.character = el.dataset.c; save(); toast('Your companion is chosen'); break; }
     case 'cmp-reset': {
       const bk = getBook(id); if (!bk?.companion || !confirm('Remove the companion for this book? Your reading progress stays.')) break;

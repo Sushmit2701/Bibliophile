@@ -99,6 +99,7 @@ const SCHEMA = S('OBJECT', {
         n: S('INTEGER'),
         mood: S('STRING', { enum: Object.keys(MOODS) }),
         recap: S('STRING'),
+        moment: S('STRING'),
         characters: S('ARRAY', { items: S('OBJECT', {
           properties: {
             name: S('STRING'), role: S('STRING'),
@@ -148,8 +149,9 @@ For EACH chapter below, in order, return:
 - "n": its number
 - "mood": one word from the list, for the chapter's overall feeling
 - "recap": the story so far up to the END of this chapter, 60 to 120 words, like a TV "Previously on…" (whole story so far, not just this chapter)
-- "characters": only important characters who are NEW in this chapter, or whose role or relationships changed. Up to 4. For each: "name", "role" (who they are now, one sentence, only what the reader knows), "links" (up to 3 short relationships, e.g. "Isla's father"), and, from the text's descriptions only (otherwise your best plain guess), "skin", "hair", "hairStyle", "clothes", and "details": visual details the text has MENTIONED so far (e.g. {"kind":"scar","label":"Scar on his brow"}). Don't list minor walk-on characters.
-Return JSON only: {"chapters":[{"n":1,"mood":"quiet","recap":"","characters":[]}]}
+- "moment": the one key moment of THIS chapter only, a single sentence under 20 words, for someone who has just read it
+- "characters": only important characters who are NEW in this chapter, or whose role or relationships changed. Up to 4. For each: "name", "role" (who they are now, one sentence, only what the reader knows), "links" (up to 3 short relationships, each naming the other character, e.g. "Isla's father", "Fen's oldest friend"), and, from the text's descriptions only (otherwise your best plain guess), "skin", "hair", "hairStyle", "clothes", and "details": visual details the text has MENTIONED so far (e.g. {"kind":"scar","label":"Scar on his brow"}). Don't list minor walk-on characters.
+Return JSON only: {"chapters":[{"n":1,"mood":"quiet","recap":"","moment":"","characters":[]}]}
 
 CHAPTERS:
 ${batch.map((i) => `=== Chapter ${i + 1}: ${chs[i].title} ===\n${texts[i]}`).join('\n\n')}`;
@@ -164,6 +166,7 @@ ${batch.map((i) => `=== Chapter ${i + 1}: ${chs[i].title} ===\n${texts[i]}`).joi
       const at = chs[i].end; // revealed once you've finished this chapter
       chs[i].mood = MOODS[r.mood] ? r.mood : chs[i].mood || 'quiet';
       if (r.recap) (comp.recaps ||= []).push({ at, text: String(r.recap).trim() });
+      if (r.moment) chs[i].moment = String(r.moment).trim();
       for (const c of r.characters || []) {
         if (!c?.name) continue;
         const id = slug(c.name);
@@ -238,12 +241,12 @@ function figure(L, shown, mode) {
 }
 // How much of the portrait is in colour: progress through the book since you met them.
 export const portraitLevel = (c, p) => (p < c.at ? 0 : Math.min(1, (p - c.at + 0.02) / (1 - c.at + 0.02)));
-export function portraitSVG(c, p, { small = false } = {}) {
+export function portraitSVG(c, p, { small = false, key = '' } = {}) {
   const L = lookOf(c);
   const shown = new Set((c.details || []).filter((x) => p >= x.at).map((x) => x.key));
   const lv = portraitLevel(c, p);
   const top = 240 - lv * 240;
-  const id = 'pc-' + (c.id || 'x').replace(/[^a-z0-9-]/g, '') + (small ? '-s' : '');
+  const id = 'pc-' + (c.id || 'x').replace(/[^a-z0-9-]/g, '') + (small ? '-s' : '') + key;
   return `<svg viewBox="0 0 200 240" role="img" aria-label="Portrait of ${String(c.name).replace(/"/g, '')}, ${Math.round(lv * 100)}% in colour">
     <defs><clipPath id="${id}"><path ${small ? '' : 'class="cmp-wave"'} d="M0 ${top} q25 -7 50 0 t50 0 t50 0 t50 0 t50 0 t50 0 V260 H0 Z"/></clipPath></defs>
     <g opacity="${(0.28 + 0.6 * Math.min(1, lv * 3)).toFixed(2)}">${figure(L, shown, 'sketch')}</g>
@@ -251,3 +254,29 @@ export function portraitSVG(c, p, { small = false } = {}) {
   </svg>`;
 }
 export const stageName = (lv) => (lv <= 0 ? 'Not met yet' : lv < 0.25 ? 'A faint sketch' : lv < 0.5 ? 'Taking shape' : lv < 0.8 ? 'Coming into colour' : lv < 1 ? 'Nearly complete' : 'Complete');
+
+// ---------- the relationship web ----------
+// Ties between the characters you've met, worked out from their relationships ("Isla's father" names Isla).
+const TITLES = new Set(['the', 'old', 'young', 'mr', 'mrs', 'ms', 'miss', 'lady', 'lord', 'sir', 'dame', 'captain', 'doctor', 'dr', 'king', 'queen', 'prince', 'princess', 'father', 'mother', 'aunt', 'uncle', 'sister', 'brother']);
+const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function ties(comp, p, eps = 0.002) {
+  const met = (comp.cast || []).filter((c) => c.at <= p + eps);
+  const edges = new Map();
+  for (const a of met) {
+    for (const l of a.links || []) {
+      if (l.at > p + eps) continue;
+      const t = ' ' + l.text.toLowerCase().replace(/[’`]/g, "'") + ' ';
+      for (const b of met) {
+        if (b === a) continue;
+        const full = b.name.toLowerCase().replace(/[’`]/g, "'");
+        const words = full.split(/\s+/).map((w) => w.replace(/[.,]/g, '')).filter((w) => w.length > 2 && !TITLES.has(w));
+        if (![full, ...words].some((n) => new RegExp(`[^\\p{L}]${reEsc(n)}('s)?[^\\p{L}]`, 'u').test(t))) continue;
+        const key = [a.id, b.id].sort().join('|');
+        const e = edges.get(key) || { a: a.id, b: b.id, labels: [] };
+        if (!e.labels.some((x) => x.text === l.text)) e.labels.push({ from: a.id, text: l.text });
+        edges.set(key, e);
+      }
+    }
+  }
+  return { met, edges: [...edges.values()] };
+}
