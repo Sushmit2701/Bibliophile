@@ -50,15 +50,31 @@ async function readPdf(buf, onStep) {
   let starts = [];
   try {
     const outline = (await doc.getOutline()) || [];
-    for (const o of outline) {
+    const pageOf = async (o) => {
       let dest = o.dest;
       if (typeof dest === 'string') dest = await doc.getDestination(dest);
-      if (!Array.isArray(dest) || !dest[0]) continue;
-      const idx = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
-      starts.push({ title: (o.title || '').trim(), page: idx });
-    }
+      if (!Array.isArray(dest) || !dest[0]) return null;
+      return typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
+    };
+    // Many books nest their chapters inside parts ("Part One" › "Chapter 1"…). Open those up, so every
+    // chapter gets its own card; but don't break real chapters into their sub-headings.
+    const few = outline.length < 8;
+    const walk = async (items, depth) => {
+      for (const o of items) {
+        const kids = o.items || [];
+        const title = (o.title || '').trim();
+        const opens = depth < 2 && kids.length >= 2 && !CHAPTER.test(title) && ((few && depth === 0) || PART.test(title) || kids.some((k) => CHAPTER.test((k.title || '').trim())));
+        const idx = await pageOf(o).catch(() => null);
+        if (idx != null) starts.push({ title, page: idx, part: opens });
+        if (opens) await walk(kids, depth + 1);
+      }
+    };
+    await walk(outline, 0);
   } catch { starts = []; }
-  starts = starts.filter((s, i, a) => s.title && (i === 0 || s.page > a[i - 1].page));
+  starts = starts.sort((a, b) => a.page - b.page);
+  // a part and its first chapter on the same page: keep the chapter
+  starts = starts.filter((s, i, a) => s.title && !(s.part && a[i + 1] && a[i + 1].page === s.page) && (i === 0 || s.page > a[i - 1].page || !a[i - 1].part));
+  starts = starts.filter((s, i, a) => i === 0 || s.page > a[i - 1].page);
   let chapters;
   if (starts.length >= 3) {
     chapters = starts.map((s, i) => ({ title: s.title, from: s.page, to: (starts[i + 1]?.page ?? pages.length) - 1 }))
@@ -159,6 +175,8 @@ async function readEpub(buf, onStep) {
   return { title: meta('title'), author: meta('creator'), pages: null, pageCount: null, chapters: dropBackMatter(chapters), structured: chapters.length >= 3, coverBlob, isbn: findIsbn('ISBN ' + ids.replace(/urn:isbn:/gi, '')) || '' };
 }
 
+const PART = /^(part|book|section|the (first|second|third|fourth|fifth|\d+(st|nd|rd|th)) law|\d+(st|nd|rd|th) law|advanced)\b/i;
+const CHAPTER = /^(chapter\b|\d+[.:)\s-])/i;
 const BACK = /^(contents|table of contents|copyright|acknowledg|index|about the authors?|also by|dedication|cover|title page|notes|endnotes|bibliography|references|further reading|praise for|permissions|credits|newsletter)/i;
 function dropBackMatter(chs) {
   return chs.filter((c) => !BACK.test((c.title || '').trim()) && c.text.split(/\s+/).length > 60);
@@ -292,7 +310,7 @@ function chapterBatches(book) {
   const batches = [];
   let cur = [], chars = 0;
   real.forEach((c, i) => {
-    if (cur.length && (cur.length >= 4 || chars + c.text.length > 250_000)) { batches.push(cur); cur = []; chars = 0; }
+    if (cur.length && (cur.length >= 3 || chars + c.text.length > 250_000)) { batches.push(cur); cur = []; chars = 0; }
     cur.push({ ...c, n: i + 1 }); chars += c.text.length;
   });
   if (cur.length) batches.push(cur);
@@ -301,19 +319,20 @@ function chapterBatches(book) {
 
 const STYLE = 'Write in clear, warm, plain British English for a smart reader who finds non-fiction hard going. No jargon unless you explain it. Never invent facts, studies, numbers or examples that are not in the book.';
 const DEEP_SPEC = (withPage) => `Write each chapter for someone who will NOT read the book, so they miss nothing that matters.
-Separate substance from filler. Leave out padding, repetition, motivational fluff, the author promoting themselves or other products, and anecdotes that add nothing.
-Keep what carries the chapter: its claims, the reasoning, the evidence (studies and data, with the numbers when the book gives them), and the best stories and examples.
+Cover the WHOLE chapter, from start to end, following the author's own order and sub-headings. Never skip an idea, a step, a rule or a section, even a short one: every distinct idea in the chapter gets its own point.
+Compress only repetition. When the author makes the same point several times, or gives several examples of the same idea, state the idea once, keep the single best example, and say briefly that there are more (for example "He gives two more examples, from a nurse and a football coach"). Leave out only true filler: the author promoting themselves or other products, and padding that adds nothing new.
+Keep the claims, the reasoning, the evidence (studies and data, with the numbers when the book gives them), and the best stories and examples.
 
 For each chapter return:
 - "title": the chapter's title (short; no "Chapter 3:" prefix)
 - "summary": 60 to 100 words, "in short": what the chapter is about and why it matters
-- "points": 3 to 6 key points, in the chapter's order. Each has a short "title" and a "text" of 2 to 5 sentences explaining the point with its reasoning and evidence.
+- "points": one point for each distinct idea, in the chapter's order, as many as the chapter really has (usually 4 to 10). Each has a short "title" and a "text" of 2 to 5 sentences explaining the point with its reasoning and evidence.
 - "stories": the 1 to 3 best stories, case studies or examples, retold fully enough to make sense on their own (who, what happened, the result), 80 to 180 words each, with "shows": one sentence on what it proves. Use [] if the chapter has none worth keeping.
 - "outcome": 2 or 3 sentences: what the reader really gets from this chapter, the change in thinking or behaviour it argues for.
 - "actions": 0 to 5 specific things the chapter recommends doing, each starting with a verb and saying how or when (for example "Before checking your phone each morning, write down the one task that matters most"). Use [] if the chapter recommends nothing practical.
 - "keep": one sentence, the single idea worth remembering
-- "leftOut": one short sentence on what was left out as filler, or "" if nothing was
-${withPage ? '- "page": the page number where it starts, from the page markers\n' : ''}Aim for 500 to 900 words per chapter in total, more for chapters with more substance, less for thin ones.`;
+- "leftOut": one short sentence on what was compressed or left out (repeated examples, filler), or "" if nothing was
+${withPage ? '- "page": the page number where it starts, from the page markers\n' : ''}Aim for 700 to 1,300 words per chapter in total, more for chapters with more substance, less for thin ones.`;
 
 const cleanChapter = (c, fallback = {}) => ({
   title: String(c.title || fallback.title || 'Untitled').replace(/^chapter\s+\w+[:.\s-]*/i, '').trim() || String(c.title || fallback.title || 'Untitled'),
@@ -326,11 +345,41 @@ const cleanChapter = (c, fallback = {}) => ({
   leftOut: String(c.leftOut || '').trim(),
   page: Number(c.page) || fallback.page || null,
   deep: true,
+  v: 3,
 });
+
+// A PDF without a table of contents: ask only WHERE each chapter starts (a short answer, so nothing is
+// dropped), then cut the book there. Every chapter then gets its own card.
+const MAP_SCHEMA = S('OBJECT', { properties: { chapters: S('ARRAY', { items: S('OBJECT', { properties: { title: S('STRING'), page: S('INTEGER') }, required: ['title', 'page'] }) }) }, required: ['chapters'] });
+async function findChapters(book, about, onWait) {
+  const pages = book.pages || [];
+  if (pages.length < 8) return false;
+  const heads = pages.map((t, i) => `⟦p. ${i + 1}⟧ ${i < 14 ? t.slice(0, 3000) : t.slice(0, 350)}`).join('\n');
+  const prompt = `Below is ${about}: the start of every page (the first pages in full, to show the contents page). Page markers look like ⟦p. 12⟧.
+List EVERY chapter of the book in order, with the page number (from the markers) where it starts. Include the introduction and the conclusion if they have real content. Do not list parts or section dividers, the contents page, acknowledgements, notes, appendices of references, or the index. If the book has no chapters, list its main sections instead.
+Return JSON only: {"chapters":[{"title":"","page":1}]}
+
+PAGES:
+${heads}`;
+  let out;
+  try { out = await askJSON(prompt, { temperature: 0.1, maxTokens: 4000, onWait, schema: MAP_SCHEMA }, 'chapters'); } catch { out = { chapters: [] }; }
+  let starts = (out.chapters || []).map((c) => ({ title: String(c.title || '').replace(/^chapter\s+\w+[:.\s-]*/i, '').trim(), page: Number(c.page) - 1 }))
+    .filter((c) => c.page >= 0 && c.page < pages.length).sort((a, b) => a.page - b.page).filter((c, i, a) => i === 0 || c.page > a[i - 1].page);
+  if (starts.length < 3) { // no luck: parts of about 20 pages, so nothing is squeezed
+    const per = 20; starts = [];
+    for (let p = 0; p < pages.length; p += per) starts.push({ title: `Pages ${p + 1}–${Math.min(pages.length, p + per)}`, page: p });
+  }
+  book.chapters = dropBackMatter(starts.map((s, i) => {
+    const to = (starts[i + 1]?.page ?? pages.length) - 1;
+    return { title: s.title, page: s.page + 1, text: pages.slice(s.page, to + 1).map((t, k) => `⟦p. ${s.page + k + 1}⟧ ${t}`).join('\n') };
+  }));
+  return book.chapters.length > 0;
+}
 
 // Chapter cards, in depth. Used for new briefs and for deepening older ones.
 async function makeChapters(book, about, onStep, onWait) {
   const chapters = [];
+  if (book.chapters.some((c) => c.whole) && book.pages?.length) { onStep({ stage: 'chapters' }); await findChapters(book, about, onWait); }
   const batches = chapterBatches(book);
   if (batches.length) {
     let done = 0;
@@ -339,7 +388,7 @@ async function makeChapters(book, about, onStep, onWait) {
       const part = batch.map((c) => `\n\n=== Chapter ${c.n}${c.title ? ': ' + c.title : ''} ===\n${c.text}`).join('').slice(0, MAX_CHARS);
       const prompt = `You are summarising ${about} for a reading app. ${STYLE}
 
-Below are chapters ${batch[0].n} to ${batch[batch.length - 1].n} of the book. Write exactly one card for each of these ${batch.length} chapters, in order:
+Below are chapters ${batch[0].n} to ${batch[batch.length - 1].n} of the book. Write exactly one card for each of these ${batch.length} chapters, in order, and never merge two chapters into one card:
 ${batch.map((c) => `${c.n}. ${c.title || '(untitled)'}`).join('\n')}
 
 ${DEEP_SPEC(false)}

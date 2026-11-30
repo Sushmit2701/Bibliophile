@@ -1688,9 +1688,10 @@ function viewBrief(id) {
   const planDone = (br.plan || []).filter((_, k) => done['p' + k]).length;
   const tabs = [['summary', 'Summary'], ['chapters', `Chapters ${read.size}/${br.chapters.length}`], ['plan', br.plan?.length ? `Action plan ${planDone}/${br.plan.length}` : 'Action plan'], ['ideas', 'Key ideas'], ['quotes', `Quotes ${br.quotes.length}`], ['ask', 'Ask']];
   const shallow = !br.chapters.some((c) => c.deep);
+  const older = !shallow && !br.chapters.some((c) => c.v >= 3);
   let body = '';
   if (tab === 'summary') body = `<article class="brief-prose" id="readable">${br.summary.map((s) => `${s.h ? `<h2>${esc(s.h)}</h2>` : ''}${s.ps.map((p) => `<p>${briefHL(b, p)}</p>`).join('')}`).join('')}${br.forWhom ? `<p class="for-whom"><b>Read the whole book if…</b> ${esc(br.forWhom)}</p>` : ''}</article>`;
-  if (tab === 'chapters') body = `${shallow ? deepenCard(b) : ''}<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
+  if (tab === 'chapters') body = `${shallow || older ? deepenCard(b, older) : ''}<div class="progress brief-bar ch-bar"><span style="width:${(read.size / br.chapters.length) * 100}%"></span></div>
     <div class="brief-chapters" id="readable">${br.chapters.map((c, i) => chapterCard(b, c, i, read, firstUnread)).join('')}</div>`;
   if (tab === 'ask') body = askTab(b);
   if (tab === 'plan') body = br.plan?.length ? actionPlan(b) : shallow ? deepenCard(b) : '<p class="empty">This book doesn’t recommend anything specific to do. Its ideas are in Key ideas.</p>';
@@ -1928,7 +1929,7 @@ function chapterCard(b, c, i, read, firstUnread) {
           return `<li><label class="${done[key] ? 'ticked' : ''}"><input type="checkbox" data-tick="${key}" data-id="${b.id}" ${done[key] ? 'checked' : ''}> <span>${esc(x)}</span></label></li>`;
         }).join('')}</ul>` : ''}
         ${c.keep ? `<div class="ch-keep"><b>One idea to keep</b>${briefHL(b, c.keep)}</div>` : ''}
-        ${c.leftOut ? `<p class="ch-left muted small">Left out as filler: ${esc(c.leftOut)}</p>` : ''}
+        ${c.leftOut ? `<p class="ch-left muted small">${c.v >= 3 ? 'Shortened' : 'Left out as filler'}: ${esc(c.leftOut)}</p>` : ''}
         <div class="row gap wrap ch-actions"><button class="btn sm" data-action="brief-listen-ch" data-ch="${i}">▶ Listen</button><button class="btn sm ${read.has(i) ? '' : 'primary'}" data-action="brief-read" data-id="${b.id}" data-ch="${i}">${read.has(i) ? 'Mark as unread' : 'Mark as read'}</button></div>
       </details>`;
 }
@@ -2071,19 +2072,21 @@ function hasBookText(id) {
   (async () => { Briefs ||= await import('./briefs.js'); textKnown[id] = !!(await Briefs.loadBookText(id)); render(); })();
   return undefined;
 }
-function deepenCard(b) {
+function deepenCard(b, older = false) {
   const j = deepJob.bookId === b.id ? deepJob : null;
   if (j?.stage && j.stage !== 'error') {
-    return `<section class="deepen-card" aria-live="polite"><b>Making the chapters deeper…</b>
+    return `<section class="deepen-card" aria-live="polite"><b>${older ? 'Redoing the chapters…' : 'Making the chapters deeper…'}</b>
       <p class="muted small">${j.wait ? `Waiting ${j.wait}s for Google's free per-minute limit…` : j.stage === 'plan' ? 'Building your action plan…' : j.stage === 'read' ? 'Reading the book file…' : `Writing the chapters in depth${j.progress ? ` · ${j.progress} done` : ''}…`} Keep the app open.</p>
       <div class="progress brief-bar"><span style="width:${j.stage === 'plan' ? 90 : j.stage === 'read' ? 5 : 15 + (parseInt(j.progress) / (parseInt((j.progress || '').split(' of ')[1]) || 1)) * 70 || 15}%"></span></div></section>`;
   }
+  const label = older ? 'Redo the chapters' : 'Make the chapters deeper';
   return `<section class="deepen-card">
-    <b>Make the chapters deeper</b>
-    <p class="muted small">This brief was made before chapters went in depth. Get each chapter's argument step by step, its best stories retold properly, what you really get from it, actions to tick off, and an action plan for the whole book. Your summary, marks and progress stay.</p>
+    <b>${older ? 'Fuller chapters are ready for this brief' : 'Make the chapters deeper'}</b>
+    <p class="muted small">${older ? `Chapters now follow the book's own chapters one by one (${b.brief.chapters.length} cards here now), cover every idea in each, and only shorten repetition, keeping one example where the author gives several. Your summary, quotes and marks stay; chapters marked read start fresh if the count changes.`
+      : 'This brief was made before chapters went in depth. Get each chapter\'s argument step by step, its best stories retold properly, what you really get from it, actions to tick off, and an action plan for the whole book. Your summary, marks and progress stay.'}</p>
     ${j?.err ? `<p class="sync-err small">${esc(j.err)}</p>` : ''}
     ${!hasAI() ? '<a class="btn" href="#/settings">Add your Gemini key first</a>'
-      : hasBookText(b.id) === true ? `<button class="btn primary" data-action="brief-deepen" data-id="${b.id}">Make the chapters deeper</button>`
+      : hasBookText(b.id) === true ? `<button class="btn primary" data-action="brief-deepen" data-id="${b.id}">${label}</button>`
       : hasBookText(b.id) === false ? `<label class="btn primary">Choose the book file<input type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" data-deepen-file="${b.id}" hidden></label><span class="muted small deepen-note">The same PDF or EPUB you made the brief from. It's read on this device.</span>`
       : '<span class="muted small">Checking this device…</span>'}
   </section>`;
@@ -2106,7 +2109,7 @@ async function runDeepen(b, book) {
     Briefs.saveBookText(b.id, book); textKnown[b.id] = true;
     Object.assign(deepJob, { bookId: '', stage: '' });
     save();
-    toast('Chapters are now in depth, with an action plan');
+    toast(`${plural(res.chapters.length, 'chapter')}, each in full, with an action plan`);
   } catch (e) {
     Object.assign(deepJob, { stage: 'error', err: /JSON|token|Unexpected/i.test(e.message || '') ? 'The AI’s answer came back garbled. Please try again in a minute.' : e.message || 'Something went wrong. Try again.' });
     render();
