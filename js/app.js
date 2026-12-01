@@ -976,6 +976,7 @@ ${accountSection()}
       <form class="form" data-form="ai">
         <label>Gemini API key <input name="geminiKey" type="password" autocomplete="off" value="${esc(s.geminiKey || '')}" placeholder="AIza…"></label>
         <label class="check"><input type="checkbox" name="autoTidy" ${s.autoTidy !== false ? 'checked' : ''}> Tidy dictation automatically when I stop speaking</label>
+        <label class="check"><input type="checkbox" name="penHighlight" ${s.penHighlight !== false ? 'checked' : ''}> Apple Pencil highlights as I draw over a brief (a finger still scrolls)</label>
         ${s.geminiKey ? (() => { const u = aiUsage(); return `<p class="ai-usage">${u.model ? `Using <b>${esc(u.model)}</b> · ` : ''}${plural(u.today, 'AI request')} today · free allowance resets around ${resetTimeLocal()}</p>`; })() : ''}
         <details class="advanced"><summary>Advanced</summary>
           <label>Model <input name="geminiModel" value="${esc(s.geminiModelManual ? s.geminiModel || '' : '')}" placeholder="leave empty — the app picks the free model with the biggest allowance"></label>
@@ -1674,7 +1675,7 @@ function briefHL(b, text) {
     if (!x.hit) return esc(x.t);
     const k = parts.get(x.t.toLowerCase()), m = marks[k];
     const saved = m?.item && getItem(m.item);
-    return `<mark class="${m?.style === 'ul' ? 'brief-ul' : 'brief-hl'}${saved ? ' saved' : ''}" data-action="brief-mark" data-id="${b.id}" data-k="${k}" title="${saved ? 'In your notebook' : 'Tap for options'}">${esc(x.t)}</mark>`;
+    return `<mark class="${m?.style === 'ul' ? 'brief-ul' : 'brief-hl'}${m?.color && m.color !== 'yellow' ? ' c-' + m.color : ''}${saved ? ' saved' : ''}" data-action="brief-mark" data-id="${b.id}" data-k="${k}" title="${saved ? 'In your notebook' : 'Tap for options'}">${esc(x.t)}</mark>`;
   }).join('');
 }
 
@@ -1713,7 +1714,7 @@ function viewBrief(id) {
       </div>
     </header>
     <div class="brief-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" data-action="brief-tab" data-tab="${k}">${l}</button>`).join('')}</div>
-    ${['summary', 'chapters', 'ideas'].includes(tab) ? '<p class="hl-hint muted small">Select any words to highlight or underline them. Tap a mark to save it to your notebook.</p>' : ''}
+    ${['summary', 'chapters', 'ideas'].includes(tab) ? '<p class="hl-hint muted small">Draw over words with Apple Pencil, or select them, to highlight. Tap a mark for colours, underline or to save it to your notebook.</p>' : ''}
     ${body}
     <p class="brief-made muted small">Made by Gemini from your copy of the book${br.source?.file ? ` (${esc(br.source.file)})` : ''} on ${fmtDate(br.createdAt)}. Summaries can miss nuance; quotes are checked word for word against the text. <button class="link-btn small danger" data-action="brief-delete" data-id="${b.id}">Delete this brief</button></p>
     <div class="brief-player" id="brief-player">
@@ -1798,6 +1799,7 @@ function briefSelection() {
   return { b, text, where, page, rect: range.getBoundingClientRect() };
 }
 document.addEventListener('selectionchange', () => {
+  if (pen) { hlBtn.hidden = true; return; }
   const s2 = briefSelection();
   clearTimeout(hlHideTimer);
   if (!s2) { hlHideTimer = setTimeout(() => { hlBtn.hidden = true; hlPending = null; }, 400); return; } // a moment's grace so a tap on the button still counts
@@ -1811,15 +1813,90 @@ document.addEventListener('selectionchange', () => {
   hlBtn.style.top = top + 'px'; hlBtn.style.left = left + 'px';
   hlBtn.hidden = false;
 });
-function addBriefMark(style) {
-  const s2 = hlPending; if (!s2) return;
+function addBriefMark(style, { quiet = false } = {}) {
+  const s2 = hlPending; if (!s2) return -1;
   const marks = briefMarks(s2.b);
-  s2.b.brief.marks = [...marks, { text: s2.text, style, where: s2.where, page: s2.page, at: new Date().toISOString() }];
+  const color = db.settings.markColor || 'yellow';
+  s2.b.brief.marks = [...marks, { text: s2.text, style, color, where: s2.where, page: s2.page, at: new Date().toISOString() }];
   hlPending = null; hlBtn.hidden = true;
   window.getSelection()?.removeAllRanges();
   save();
-  toast(`${style === 'ul' ? 'Underlined' : 'Highlighted'} · tap it to save it to your notebook`);
+  if (!quiet) toast(`${style === 'ul' ? 'Underlined' : 'Highlighted'} · tap it to save it to your notebook`);
+  return s2.b.brief.marks.length - 1;
 }
+
+// ---------- Apple Pencil (or any pen): draw over the text to highlight it, like in Apple Books ----------
+// A finger still scrolls and selects as usual. The pen highlights as it slides; a pen tap on a mark opens its menu.
+const MARK_COLORS = { yellow: '#ffd23f', green: '#7ed08a', blue: '#7fb6f0', pink: '#f28bb3', purple: '#b79cf0' };
+let pen = null;
+const penOn = () => db.settings.penHighlight !== false;
+const penZone = (t) => location.hash.startsWith('#/brief/') && t?.closest?.('#readable') && !t.closest('button, a, input, label, summary, .ch-actions, textarea');
+function caretAt(x, y) {
+  if (document.caretRangeFromPoint) return document.caretRangeFromPoint(x, y);
+  const p = document.caretPositionFromPoint?.(x, y); if (!p) return null;
+  const r = document.createRange(); r.setStart(p.offsetNode, p.offset); return r;
+}
+// grow a range to whole words, so a quick stroke doesn't cut a word in half
+function snapWords(r) {
+  const s = r.startContainer, e = r.endContainer;
+  if (s.nodeType === 3) { let o = r.startOffset; while (o > 0 && /\S/.test(s.data[o - 1])) o--; r.setStart(s, o); }
+  if (e.nodeType === 3) { let o = r.endOffset; while (o < e.data.length && /[\w’'-]/.test(e.data[o])) o++; r.setEnd(e, o); }
+  return r;
+}
+function penStart(x, y, target) {
+  const c = caretAt(x, y);
+  pen = { x, y, moved: false, start: c, target };
+}
+function penMove(x, y) {
+  if (!pen?.start) return;
+  if (!pen.moved && Math.hypot(x - pen.x, y - pen.y) < 6) return;
+  pen.moved = true;
+  document.body.classList.add('penning');
+  const c = caretAt(x, y); if (!c || !document.getElementById('readable')?.contains(c.startContainer)) return;
+  const r = document.createRange();
+  const a = pen.start, before = a.compareBoundaryPoints(Range.START_TO_START, c) <= 0;
+  r.setStart(before ? a.startContainer : c.startContainer, before ? a.startOffset : c.startOffset);
+  r.setEnd(before ? c.startContainer : a.startContainer, before ? c.startOffset : a.startOffset);
+  snapWords(r);
+  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+}
+function penEnd() {
+  const p = pen; pen = null;
+  document.body.classList.remove('penning');
+  if (!p) return;
+  if (!p.moved) { // a pen tap: open a mark's menu, as a finger tap would
+    const m = p.target?.closest?.('[data-action=brief-mark]');
+    if (m) openMarkMenu(m, m.dataset.id, Number(m.dataset.k));
+    return;
+  }
+  const s2 = briefSelection();
+  if (!s2) { window.getSelection()?.removeAllRanges(); return; }
+  hlPending = s2;
+  const k = addBriefMark(db.settings.markStyle || 'hl', { quiet: true });
+  const el = k >= 0 && document.querySelector(`#readable [data-action=brief-mark][data-k="${k}"]`);
+  if (el) openMarkMenu(el, s2.b.id, k, { fresh: true });
+}
+// Safari on iPad: the Pencil's touches say touchType "stylus". Stopping them keeps the page still while you draw.
+document.addEventListener('touchstart', (e) => {
+  const t = [...e.changedTouches].find((x) => x.touchType === 'stylus');
+  if (!t || !penOn() || !penZone(e.target)) return;
+  e.preventDefault();
+  if (!pen) penStart(t.clientX, t.clientY, e.target);
+}, { passive: false });
+document.addEventListener('touchmove', (e) => {
+  if (!pen) return;
+  const t = [...e.changedTouches].find((x) => x.touchType === 'stylus'); if (!t) return;
+  e.preventDefault(); penMove(t.clientX, t.clientY);
+}, { passive: false });
+document.addEventListener('touchend', (e) => { if (pen && [...e.changedTouches].some((x) => x.touchType === 'stylus')) { e.preventDefault(); penEnd(); } }, { passive: false });
+document.addEventListener('touchcancel', () => { if (pen) { pen = null; document.body.classList.remove('penning'); } });
+// Other pens (Windows, Android, a graphics tablet): pointer events.
+document.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'pen' || !penOn() || !penZone(e.target) || pen) return;
+  e.preventDefault(); penStart(e.clientX, e.clientY, e.target); pen.ptr = true;
+});
+document.addEventListener('pointermove', (e) => { if (e.pointerType === 'pen' && pen?.ptr) { e.preventDefault(); penMove(e.clientX, e.clientY); } });
+document.addEventListener('pointerup', (e) => { if (e.pointerType === 'pen' && pen?.ptr) { e.preventDefault(); penEnd(); } });
 hlBtn.addEventListener('pointerdown', (e) => { const b2 = e.target.closest('button'); if (!b2) return; e.preventDefault(); addBriefMark(b2.dataset.style); }); // before the tap clears the selection
 hlBtn.addEventListener('click', (e) => { e.preventDefault(); const b2 = e.target.closest('button'); if (b2) addBriefMark(b2.dataset.style); });
 
@@ -1827,14 +1904,19 @@ hlBtn.addEventListener('click', (e) => { e.preventDefault(); const b2 = e.target
 const markPop = document.createElement('div');
 markPop.className = 'mark-pop'; markPop.hidden = true;
 document.body.appendChild(markPop);
-function openMarkMenu(el, bookId, k) {
+function openMarkMenu(el, bookId, k, { fresh = false } = {}) {
   const b = getBook(bookId), m = briefMarks(b)[k]; if (!m) return;
   const saved = m.item && getItem(m.item);
+  const col = m.color || 'yellow';
   markPop.innerHTML = `
+    <div class="mp-row" role="group" aria-label="Colour and style">
+      ${Object.entries(MARK_COLORS).map(([c, hex]) => `<button type="button" class="mp-sw${col === c ? ' on' : ''}" style="--sw:${hex}" data-action="mark-color" data-id="${bookId}" data-k="${k}" data-c="${c}" aria-label="${c}" aria-pressed="${col === c}"></button>`).join('')}
+      <button type="button" class="mp-ul${m.style === 'ul' ? ' on' : ''}" data-action="mark-style" data-id="${bookId}" data-k="${k}" aria-pressed="${m.style === 'ul'}" title="Underline">U</button>
+    </div>
     ${saved ? `<span class="mp-saved">✓ In your notebook</span><button type="button" data-action="mark-unsave" data-id="${bookId}" data-k="${k}">Remove from notebook</button>`
       : `<button type="button" class="mp-main" data-action="mark-save" data-id="${bookId}" data-k="${k}">＋ Save to notebook</button>`}
-    <button type="button" data-action="mark-style" data-id="${bookId}" data-k="${k}">${m.style === 'ul' ? 'Highlight instead' : 'Underline instead'}</button>
-    <button type="button" class="mp-danger" data-action="mark-remove" data-id="${bookId}" data-k="${k}">Remove mark</button>`;
+    <button type="button" class="mp-danger" data-action="mark-remove" data-id="${bookId}" data-k="${k}">${fresh ? 'Undo' : 'Remove mark'}</button>
+    ${fresh ? `<button type="button" class="mp-pen" data-action="pen-toggle">✎ Pencil highlights as you draw · Turn off</button>` : ''}`;
   markPop.hidden = false;
   const r2 = el.getBoundingClientRect();
   const w = Math.min(260, innerWidth - 24);
@@ -3716,7 +3798,23 @@ document.addEventListener('click', async (e) => {
       openMarkMenu(el, id, Number(el.dataset.k));
       break;
     }
-    case 'mark-save': case 'mark-unsave': case 'mark-style': case 'mark-remove': {
+    case 'pen-toggle': {
+      db.settings.penHighlight = !penOn(); closeMarkMenu(); save({ quiet: true });
+      toast(penOn() ? 'Pencil highlights as you draw' : 'Pencil highlighting off · select text to highlight, or turn it on in Settings');
+      break;
+    }
+    case 'mark-color': case 'mark-style': {
+      // change it and keep the menu open, so you can try colours
+      const bk = getBook(id), k = Number(el.dataset.k), m = bk && briefMarks(bk)[k]; if (!m) break;
+      if (a === 'mark-color') { m.color = el.dataset.c; if (m.style === 'ul') m.style = 'hl'; db.settings.markColor = m.color; db.settings.markStyle = 'hl'; }
+      else { m.style = m.style === 'ul' ? 'hl' : 'ul'; db.settings.markStyle = m.style; }
+      const wasNew = !!markPop.querySelector('.mp-pen');
+      save();
+      const again = document.querySelector(`#readable [data-action=brief-mark][data-k="${k}"]`);
+      if (again) openMarkMenu(again, id, k, { fresh: wasNew }); else closeMarkMenu();
+      break;
+    }
+    case 'mark-save': case 'mark-unsave': case 'mark-remove': {
       const bk = getBook(id), marks = bk ? briefMarks(bk) : [], k = Number(el.dataset.k), m = marks[k];
       closeMarkMenu();
       if (!m) break;
@@ -3726,8 +3824,6 @@ document.addEventListener('click', async (e) => {
       } else if (a === 'mark-unsave') {
         if (m.item && getItem(m.item)) deleteItem(m.item);
         delete m.item; toast('Removed from your notebook · still marked here');
-      } else if (a === 'mark-style') {
-        m.style = m.style === 'ul' ? 'hl' : 'ul';
       } else {
         bk.brief.marks = marks.filter((_, i) => i !== k);
         toast(m.item && getItem(m.item) ? 'Mark removed · it’s still in your notebook' : 'Mark removed');
@@ -4191,6 +4287,7 @@ document.addEventListener('submit', (e) => {
     db.settings.geminiModel = (fd.geminiModel || '').trim();
     db.settings.geminiModelManual = !!db.settings.geminiModel;
     db.settings.autoTidy = !!fd.autoTidy;
+    db.settings.penHighlight = !!fd.penHighlight;
     save(); toast(db.settings.geminiKey ? 'Key saved — press “Test it” to check it' : 'Key cleared');
   }
 });
